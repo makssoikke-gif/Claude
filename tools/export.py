@@ -23,11 +23,28 @@ MODELS = {
 }
 
 
-def unshuffle(x, r):
+def unshuffle(input, downscale_factor):
     """pixel_unshuffle свёрткой с шагом r: NPU не умеет перестановки шестимерных тензоров."""
+    x, r = input, downscale_factor
     c = x.shape[1]
     kernel = torch.eye(r * r, dtype=x.dtype).reshape(r * r, 1, r, r).repeat(c, 1, 1, 1)
     return torch.nn.functional.conv2d(x, kernel, stride=r, groups=c)
+
+
+def simplify(model):
+    """Переписывает в RealPLKSR то, что иначе превращается в ScatterND и Where, недоступные NPU."""
+    for m in model.modules():
+        if type(m).__name__ == "PLKConv2d":
+            m.forward = lambda x, m=m: torch.cat([m.conv(x[:, :m.idx]), x[:, m.idx:]], dim=1)
+    if type(model).__name__ == "RealPLKSR":
+        n = model.repeat_op.keywords["repeats"]
+
+        def repeat(x):
+            # повтор каждого канала n раз свёрткой 1x1
+            c = x.shape[1]
+            return torch.nn.functional.conv2d(x, x.new_ones(c * n, 1, 1, 1), groups=c)
+
+        model.repeat_op = repeat
 
 
 native_unshuffle = (torch.pixel_unshuffle, torch.nn.functional.pixel_unshuffle)
@@ -43,6 +60,7 @@ for name, url in MODELS.items():
             expected = model(x).numpy()
             # в ONNX пишем с заменой, а сверяем с исходным вычислением выше
             torch.pixel_unshuffle = torch.nn.functional.pixel_unshuffle = unshuffle
+            simplify(model)
             target = f"{out_dir}/{name}.onnx"
             torch.onnx.export(model, x, target, opset_version=17, input_names=["input"],
                               output_names=["output"], dynamo=False)

@@ -78,8 +78,6 @@ for name in names:
         try:
             config = get_qnn_qdq_config(prep, Reader(input_name, samples), activation_type=activation,
                                         weight_type=weight, per_channel=per_channel)
-            # диапазоны считаем после каждой плитки, иначе большим моделям не хватит памяти
-            config.extra_options["CalibMaxIntermediateOutputs"] = 1
             quantize(prep, trial, config)
             score = psnr(src, trial, step)
             print(f"QUANT {name} [{label}]: {score:.1f} дБ", flush=True)
@@ -93,3 +91,7 @@ for name in names:
     if best < 30 and os.path.exists(out):
         os.remove(out)
         print(f"::warning::{name}: лучший результат {best:.1f} дБ, версия для NPU не включена", flush=True)
+
+# без этих двух NPU в приложении бесполезен: лучше уронить сборку, чем молча выпустить такой APK
+for name in ("general-dn50", "animevideov3"):
+    assert os.path.exists(f"{d}/{name}-npu.onnx"), f"нет NPU-версии {name}"
