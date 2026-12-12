@@ -1,4 +1,4 @@
-"""Фиксирует вход 128x128 и делает INT8/16-версии компактных моделей для NPU."""
+"""Делает INT8/16-версии компактных моделей для NPU."""
 import io
 import os
 import sys
@@ -8,16 +8,10 @@ import onnx
 import onnxruntime as ort
 from onnxruntime.quantization import CalibrationDataReader, QuantType, quantize
 from onnxruntime.quantization.execution_providers.qnn import get_qnn_qdq_config, qnn_preprocess_model
-from onnxruntime.tools.onnx_model_utils import fix_output_shapes, make_input_shape_fixed
 from PIL import Image
 
 d = sys.argv[1]
 names = [f"general-dn{p}" for p in (0, 25, 50, 75, 100)]
-for name in names:
-    m = onnx.load(f"{d}/{name}.onnx")
-    make_input_shape_fixed(m.graph, m.graph.input[0].name, [1, 3, 128, 128])
-    fix_output_shapes(m)
-    onnx.save(m, f"{d}/{name}.onnx")
 
 base = "https://raw.githubusercontent.com/xinntao/Real-ESRGAN/master/inputs/"
 tiles = []
@@ -52,12 +46,7 @@ def psnr(a_path, b_path):
     return 10 * np.log10(1 / max(mse, 1e-12))
 
 # (активации, веса, по каналам)
-CONFIGS = [
-    (QuantType.QUInt16, QuantType.QUInt8, True),
-    (QuantType.QUInt16, QuantType.QInt8, True),
-    (QuantType.QUInt16, QuantType.QUInt16, False),
-    (QuantType.QUInt16, QuantType.QUInt8, False),
-]
+CONFIGS = [(QuantType.QUInt16, QuantType.QUInt8, False)]
 
 for name in names + ["animevideov3"]:
     src, out, trial = f"{d}/{name}.onnx", f"{d}/{name}-npu.onnx", f"models/{name}-trial.onnx"
@@ -87,3 +76,15 @@ for name in names + ["animevideov3"]:
     if best < 30 and os.path.exists(out):
         os.remove(out)
         print(f"::warning::{name}: лучший результат {best:.1f} дБ, версия для NPU не включена", flush=True)
+
+# диагностика: какая операция портит сжатую модель
+path = f"{d}/animevideov3.onnx"
+types = sorted({n.op_type for n in onnx.load(path).graph.node} - {"Constant"})
+for skipped in types:
+    try:
+        config = get_qnn_qdq_config(path, Reader(onnx.load(path).graph.input[0].name), activation_type=QuantType.QUInt16,
+                                    weight_type=QuantType.QUInt8, op_types_to_quantize=[t for t in types if t != skipped])
+        quantize(path, "models/diag.onnx", config)
+        print(f"DIAG без {skipped}: {psnr(path, 'models/diag.onnx'):.1f} дБ", flush=True)
+    except Exception as e:
+        print(f"DIAG без {skipped}: {type(e).__name__}: {str(e)[:200]}", flush=True)

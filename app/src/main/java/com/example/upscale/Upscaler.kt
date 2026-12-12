@@ -215,7 +215,7 @@ class Upscaler(private val context: Context) {
                         report("$label: $ms мс, расхождение ${"%.3f".format(difference(ref, output))}")
                     }
                 } catch (e: Throwable) {
-                    report("$label: не работает (${e.message?.take(200)})")
+                    report("$label: не работает (${e.message?.take(600)})")
                 } finally {
                     prefs.probing = CPU
                 }
