@@ -1,14 +1,12 @@
 package com.example.upscale
 
 import ai.onnxruntime.OnnxTensor
-import ai.onnxruntime.OrtLoggingLevel
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.PowerManager
-import android.util.Log
 import android.system.Os
 import java.io.File
 import java.nio.ByteBuffer
@@ -48,18 +46,18 @@ class Upscaler(private val context: Context) {
         return file.absolutePath
     }
 
-    private fun create(name: String, engine: Int, threads: Int, verbose: Boolean = false): OrtSession {
+    private fun create(name: String, engine: Int, threads: Int, extra: Map<String, String> = emptyMap()): OrtSession {
         val path = extract(name)
         return OrtSession.SessionOptions().use { o ->
             o.setIntraOpNumThreads(threads)
-            if (verbose) o.setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE)
             // потоки не крутятся вхолостую: меньше нагрев
             o.addConfigEntry("session.intra_op.allow_spinning", "0")
             if (engine != CPU) {
                 val options = mutableMapOf("backend_path" to if (engine == NPU) "libQnnHtp.so" else "libQnnGpu.so")
                 if (engine == NPU) {
-                    options["htp_performance_mode"] = "sustained_high_performance"
-                    options["enable_htp_fp16_precision"] = "1"
+                    // по умолчанию FP16 включён; сжатой модели он не нужен, а чип может его не уметь
+                    options["enable_htp_fp16_precision"] = if (name.endsWith("-npu.onnx")) "0" else "1"
+                    options.putAll(extra)
                 }
                 o.addQnn(options)
                 // без тихого отката: иначе «NPU» мог бы на деле считаться на CPU
@@ -74,6 +72,17 @@ class Upscaler(private val context: Context) {
         val quantized = model.removeSuffix(".onnx") + "-npu.onnx"
         val has = context.assets.list("")!!.contains(quantized)
         return if (engine == NPU && has) listOf(quantized, model) else listOf(model)
+    }
+
+    /** Пары (файл модели, (название настройки, параметры QNN)). */
+    private fun attempts(model: String, engine: Int) = candidates(model, engine).flatMap { name ->
+        val variants = if (engine == NPU && name.endsWith("-npu.onnx")) listOf(
+            "" to mapOf("htp_performance_mode" to "sustained_high_performance"),
+            " без режима мощности" to emptyMap(),
+            " v69" to mapOf("htp_arch" to "69"),
+            " v69, SoC 36" to mapOf("htp_arch" to "69", "soc_model" to "36"),
+        ) else listOf("" to emptyMap())
+        variants.map { name to it }
     }
 
     private fun infer(s: OrtSession, input: FloatBuffer): FloatArray {
@@ -105,10 +114,10 @@ class Upscaler(private val context: Context) {
         if (engine != CPU) {
             val reference = create(model, CPU, threads).use { infer(it, probe) }
             prefs.probing = engine
-            for (name in candidates(model, engine)) {
+            for ((name, extra) in attempts(model, engine)) {
                 var s: OrtSession? = null
                 try {
-                    s = create(name, engine, threads)
+                    s = create(name, engine, threads, extra.second)
                     val diff = difference(reference, infer(s, probe))
                     if (diff < 0.04f) {
                         chosen = s
@@ -183,33 +192,19 @@ class Upscaler(private val context: Context) {
         return out!!
     }
 
-    /** Повторяет запуск NPU с подробным логом и достаёт из logcat строки своего процесса. */
-    private fun npuLog(name: String, report: (String) -> Unit) {
-        try {
-            prefs.probing = NPU
-            val mark = "npu-log-${System.nanoTime()}"
-            Log.i("Upscale", mark)
+    /** Проверки NPU без logcat: на месте ли библиотеки и грузятся ли они. */
+    private fun npuCheck(report: (String) -> Unit) {
+        report("\n--- Проверка NPU ---")
+        val dir = File(context.applicationInfo.nativeLibraryDir)
+        val libs = dir.list()?.filter { it.startsWith("libQnn") }?.sorted().orEmpty()
+        report("Библиотеки в APK: " + if (libs.isEmpty()) "не распакованы" else libs.joinToString { it.removePrefix("lib").removeSuffix(".so") })
+        for (lib in listOf("cdsprpc", "QnnSystem", "QnnHtp", "QnnHtpPrepare", "QnnHtpV69Stub")) {
             try {
-                create(name, NPU, 4, verbose = true).close()
-                return // запустился, лог не нужен
+                System.loadLibrary(lib)
+                report("$lib: загружается")
             } catch (e: Throwable) {
-                Log.i("Upscale", "NPU failed")
+                report("$lib: ${e.message?.take(200)}")
             }
-            Thread.sleep(500)
-            val process = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "brief", "--pid=${android.os.Process.myPid()}"))
-            val lines = process.inputStream.bufferedReader().readLines()
-            val start = lines.indexOfLast { it.contains(mark) }
-            val wanted = Regex("(?i)qnn|htp|cdsp|adsp|fastrpc|remote_handle|skel|dlopen|linker")
-            val bad = Regex("(?i)fail|error|unable|cannot|can't|not found|not support|unsupported|denied|invalid|^[EW]/")
-            val found = lines.drop(start + 1).filter { wanted.containsMatchIn(it) && bad.containsMatchIn(it) }
-                .map { it.take(300) }.distinct()
-            report("\n--- Лог NPU ($name) ---")
-            if (found.isEmpty()) report("Подходящих строк нет, всего строк в логе: ${lines.size - start - 1}")
-            else found.take(40).forEach(report)
-        } catch (e: Throwable) {
-            report("Лог NPU не получен: ${e.message}")
-        } finally {
-            prefs.probing = CPU
         }
     }
 
@@ -234,12 +229,11 @@ class Upscaler(private val context: Context) {
         var reference: FloatArray? = null
         val variants = listOf(CPU to 4, CPU to 6, CPU to 7, GPU to 4, NPU to 4)
         for ((engine, threads) in variants) {
-            val names = candidates(model, engine)
-            for (name in names) {
-                val label = if (engine == CPU) "CPU ×$threads" else ENGINES[engine] + if (name != model) " INT8/16" else " FP16"
+            for ((name, extra) in attempts(model, engine)) {
+                val label = if (engine == CPU) "CPU ×$threads" else ENGINES[engine] + (if (name != model) " INT8/16" else " FP16") + extra.first
                 try {
                     if (engine != CPU) prefs.probing = engine
-                    create(name, engine, threads).use { s ->
+                    create(name, engine, threads, extra.second).use { s ->
                         var output = infer(s, input) // прогрев
                         val start = System.nanoTime()
                         repeat(3) { output = infer(s, input) }
@@ -256,6 +250,6 @@ class Upscaler(private val context: Context) {
             }
         }
         report("\nРасхождение больше 0.040 означает брак, такой вариант не используется.")
-        npuLog(candidates(model, NPU).first(), report)
+        npuCheck(report)
     }
 }
