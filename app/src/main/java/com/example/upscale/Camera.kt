@@ -45,8 +45,8 @@ class Camera(
 
     private fun largestNormal(): Size {
         val map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
-        val sizes = map.getOutputSizes(ImageFormat.JPEG).orEmpty() +
-            map.getHighResolutionOutputSizes(ImageFormat.JPEG).orEmpty()
+        val sizes = map.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty() +
+            map.getHighResolutionOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
         return sizes.maxBy { it.width.toLong() * it.height }
     }
 
@@ -54,8 +54,8 @@ class Camera(
     private fun largestMaxMode(): Size? {
         if (Build.VERSION.SDK_INT < 31) return null
         val map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION) ?: return null
-        val sizes = map.getOutputSizes(ImageFormat.JPEG).orEmpty() +
-            map.getHighResolutionOutputSizes(ImageFormat.JPEG).orEmpty()
+        val sizes = map.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty() +
+            map.getHighResolutionOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
         return sizes.maxByOrNull { it.width.toLong() * it.height }
     }
 
