@@ -104,7 +104,7 @@ class Overlay(context: Context) : View(context) {
 
     fun hold() = removeCallbacks(hide)
 
-    fun clearFocus() {
+    fun hideFocus() {
         removeCallbacks(hide)
         focus = null
         locked = false

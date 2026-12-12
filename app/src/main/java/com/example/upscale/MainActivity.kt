@@ -333,7 +333,7 @@ class MainActivity : Activity() {
 
         val formats = row()
         listOf("4:3", "16:9", "1:1").forEachIndexed { i, name ->
-            tile(formats, name, "формат", prefs.format == i) { prefs.format = i; overlay.clearFocus(); refresh() }
+            tile(formats, name, "формат", prefs.format == i) { prefs.format = i; overlay.hideFocus(); refresh() }
         }
         val first = row()
         tile(first, if (prefs.timer == 0) "выкл" else "${prefs.timer} с", "таймер", prefs.timer != 0) { cycleTimer(); showMenu() }
@@ -527,7 +527,7 @@ class MainActivity : Activity() {
     }
 
     private fun stop() {
-        overlay.clearFocus()
+        overlay.hideFocus()
         restoreBrightness()
         camera?.close()
         camera = null
