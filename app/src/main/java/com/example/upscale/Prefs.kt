@@ -20,6 +20,9 @@ class Prefs(context: Context) {
     /** Ставится на время пробы GPU/NPU: если приложение упало, при следующем запуске это видно. */
     var probing: Int get() = p.getInt("probing", CPU); set(v) { p.edit().putInt("probing", v).commit() }
 
+    /** AI работает только при зуме строго больше этого; 0 значит всегда. */
+    var aiFrom: Int get() = p.getInt("aiFrom", 6); set(v) = p.edit().putInt("aiFrom", v).apply()
+
     /** 0 выкл, 1 авто, 2 вручную */
     var colorMode: Int get() = p.getInt("colorMode", 0); set(v) = p.edit().putInt("colorMode", v).apply()
     fun color(key: String) = p.getInt("color_$key", 0)

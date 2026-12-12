@@ -62,11 +62,12 @@ object Processor {
     }
 
     /** Вызывать из главного потока. crop: во сколько раз вырезать центр. */
-    fun add(context: Context, jpeg: ByteArray, crop: Float, keepOriginal: Boolean) {
+    fun add(context: Context, jpeg: ByteArray, crop: Float, keepOriginal: Boolean, realSide: Int = 0) {
         val app = context.applicationContext
         val prefs = Prefs(app)
         val model = prefs.modelFile
-        val side = prefs.side
+        // настройка задаёт только верхний предел: выше реального разрешения не поднимаемся
+        val side = if (realSide > 0) minOf(prefs.side, maxOf(realSide, 64)) else prefs.side
         val look = Look(prefs)
         val name = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         pending++
@@ -89,11 +90,18 @@ object Processor {
                     val input = decode(jpeg, crop, side)
                     val u = engine(app)
                     val start = System.currentTimeMillis()
-                    val result = look.apply(u.run(input, model) { p -> update { percent = p } })
+                    val inputSize = "${input.width}×${input.height}"
+                    var result = look.apply(u.run(input, model) { p -> update { percent = p } })
+                    // маленький результат плавно растягиваем, чтобы просмотрщик не показывал квадраты
+                    val long = maxOf(result.width, result.height)
+                    if (long < 2048) {
+                        val k = 2048f / long
+                        result = Bitmap.createScaledBitmap(result, (result.width * k).toInt(), (result.height * k).toInt(), true)
+                    }
                     val uri = save(app, "${name}_AI.jpg") { result.compress(Bitmap.CompressFormat.JPEG, 95, it) }
                     result.recycle()
                     val seconds = "%.1f".format((System.currentTimeMillis() - start) / 1000f)
-                    update { info = "Готово за $seconds с · ${u.used}" + (u.note?.let { "\n$it" } ?: "") }
+                    update { info = "Готово за $seconds с · ${u.used} · вход $inputSize" + (u.note?.let { "\n$it" } ?: "") }
                     val saved = original
                     if (!keepOriginal && saved != null) app.contentResolver.delete(saved, null, null)
                     update { last = uri }
@@ -104,6 +112,11 @@ object Processor {
                 }
             }
         }
+    }
+
+    fun skipped(from: Int) {
+        info = "AI не нужен: зум до $from×"
+        listener?.invoke()
     }
 
     /** Режим без AI: только кроп и сохранение. */

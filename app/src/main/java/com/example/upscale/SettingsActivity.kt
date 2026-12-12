@@ -24,10 +24,13 @@ class SettingsActivity : Activity() {
         choice(models.map { it.second }, models.indexOfFirst { it.first == p.model }.coerceAtLeast(0)) { p.model = models[it].first }
         title("Шумодав (только General v3)")
         choice(listOf("0", "0.25", "0.5", "0.75", "1"), p.denoise / 25) { p.denoise = it * 25 }
-        title("Размер входа модели (выход больше в 1, 2 или 4 раза)")
+        title("Максимальный вход модели (меньше, если реальных пикселей меньше)")
         val sides = listOf(256, 512, 1024, 1536)
         choice(sides.map { "$it px" }, sides.indexOf(p.side).coerceAtLeast(0)) { p.side = sides[it] }
 
+        title("Включать AI при зуме больше")
+        val from = listOf(0, 2, 4, 6, 10, 15)
+        choice(from.map { if (it == 0) "всегда" else "$it×" }, from.indexOf(p.aiFrom).coerceAtLeast(0)) { p.aiFrom = from[it] }
         title("Чем считать")
         choice(listOf("CPU (надёжно)", "GPU (экспериментально)", "NPU (экспериментально)"), p.engine) { p.engine = it }
         title("Потоки CPU")

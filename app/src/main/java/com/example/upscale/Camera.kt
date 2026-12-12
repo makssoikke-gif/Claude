@@ -72,6 +72,9 @@ class Camera(
     private var busy = false
     private var closed = false
     private var crop = 1f
+    /** Длинная сторона кадра сенсора для последнего снимка, в пикселях. */
+    @Volatile var nativeSide = 0
+        private set
 
     private fun largest(sizes: List<Size>) = sizes.maxByOrNull { it.width.toLong() * it.height }
 
@@ -262,6 +265,7 @@ class Camera(
         // полный сенсор не умеет 0.6×, там берём обычный режим
         val full = max?.takeIf { total >= 1f }
         val target = full ?: normal ?: return
+        nativeSide = maxOf(target.width, target.height)
         val ratio = if (full != null) 1f else total.coerceIn(minZoom, maxHardwareZoom)
         crop = (total / ratio).coerceAtLeast(1f)
         val r = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)

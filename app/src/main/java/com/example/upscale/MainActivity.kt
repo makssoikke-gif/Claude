@@ -47,6 +47,7 @@ class MainActivity : Activity() {
     private var rotation = 0
     private var sensorLabel = ""
     private var counting = false
+    private var shotZoom = 1f
     private var resumed = false
     private var shownThumb: String? = null
 
@@ -342,7 +343,19 @@ class MainActivity : Activity() {
                     showProgress()
                 },
                 onPhoto = { bytes, crop ->
-                    if (ai) Processor.add(this, bytes, crop, prefs.keepOriginal) else savePlain(bytes, crop)
+                    when {
+                        !ai -> savePlain(bytes, crop)
+                        // до порога зума снимок хорош сам по себе, нейросеть только навредит
+                        shotZoom <= prefs.aiFrom + 0.05f && prefs.aiFrom > 0 -> {
+                            savePlain(bytes, crop)
+                            Processor.skipped(prefs.aiFrom)
+                        }
+                        else -> {
+                            // реальных пикселей сенсора в кадре: остальное дорисовано интерполяцией
+                            val real = ((camera?.nativeSide ?: 0) / maxOf(shotZoom, 1f)).toInt()
+                            Processor.add(this, bytes, crop, prefs.keepOriginal, real)
+                        }
+                    }
                 },
                 onError = { status.text = it })
         } catch (e: Exception) {
@@ -374,7 +387,9 @@ class MainActivity : Activity() {
     }
 
     private fun shoot() {
-        if (camera?.shoot(wheel.zoom, rotation) != true) return
+        val zoom = wheel.zoom
+        if (camera?.shoot(zoom, rotation) != true) return
+        shotZoom = zoom
         if (prefs.sound) sound.play(MediaActionSound.SHUTTER_CLICK)
         texture.alpha = 0.3f
         texture.animate().alpha(1f).setDuration(200).start()
