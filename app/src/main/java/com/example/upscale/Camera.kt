@@ -267,5 +267,7 @@ class Camera(
             preview?.release()
             thread.quitSafely()
         }
+        // ждём освобождения, чтобы следующая камера получила свободный Surface
+        thread.join(1500)
     }
 }
