@@ -15,8 +15,14 @@ jobs:
       # один и тот же ключ между сборками, чтобы APK обновлялся без удаления
       - uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: debug-keystore-v1
+          path: ~/keys/debug.keystore
+          key: debug-keystore-v2
+      - name: Create signing key if missing
+        run: |
+          mkdir -p ~/keys
+          test -f ~/keys/debug.keystore || keytool -genkeypair -keystore ~/keys/debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=Android Debug"
       - name: Prepare models
         run: |
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
@@ -31,6 +37,8 @@ jobs:
           python tools/quantize.py app/src/main/assets
           ls -lh app/src/main/assets
       - run: gradle assembleDebug
+        env:
+          KEYSTORE: /home/runner/keys/debug.keystore
       - uses: actions/upload-artifact@v4
         with:
           name: upscale-apk

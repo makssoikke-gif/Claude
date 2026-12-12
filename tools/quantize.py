@@ -1,5 +1,6 @@
 """Фиксирует вход 128x128 и делает INT8/16-версии компактных моделей для NPU."""
 import io
+import os
 import sys
 import urllib.request
 import numpy as np
@@ -46,15 +47,43 @@ def run(path, x):
     s = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
     return s.run(None, {s.get_inputs()[0].name: x})[0]
 
+def psnr(a_path, b_path):
+    mse = np.mean([(run(a_path, t).clip(0, 1) - run(b_path, t).clip(0, 1)) ** 2 for t in tiles[::6]])
+    return 10 * np.log10(1 / max(mse, 1e-12))
+
+# (активации, веса, по каналам)
+CONFIGS = [
+    (QuantType.QUInt16, QuantType.QUInt8, True),
+    (QuantType.QUInt16, QuantType.QInt8, True),
+    (QuantType.QUInt16, QuantType.QUInt16, False),
+    (QuantType.QUInt16, QuantType.QUInt8, False),
+]
+
 for name in names + ["animevideov3"]:
+    src, out, trial = f"{d}/{name}.onnx", f"{d}/{name}-npu.onnx", f"models/{name}-trial.onnx"
+    prep = f"models/{name}-prep.onnx"
+    best = 0.0
     try:
-        src, prep, out = f"{d}/{name}.onnx", f"models/{name}-prep.onnx", f"{d}/{name}-npu.onnx"
         if not qnn_preprocess_model(src, prep):
             prep = src
-        input_name = onnx.load(prep).graph.input[0].name
-        quantize(prep, out, get_qnn_qdq_config(prep, Reader(input_name),
-                 activation_type=QuantType.QUInt16, weight_type=QuantType.QUInt8))
-        mse = np.mean([(run(src, t).clip(0, 1) - run(out, t).clip(0, 1)) ** 2 for t in tiles[::6]])
-        print(f"QUANT {name}: PSNR к оригиналу {10 * np.log10(1 / max(mse, 1e-12)):.1f} дБ", flush=True)
+        print(f"PREP {name}: {psnr(src, prep):.1f} дБ", flush=True)
     except Exception as e:
-        print(f"::warning::квантование {name} не удалось: {type(e).__name__}: {e}", flush=True)
+        print(f"PREP {name} не удался: {e}", flush=True)
+        prep = src
+    input_name = onnx.load(prep).graph.input[0].name
+    for activation, weight, per_channel in CONFIGS:
+        label = f"a={activation.name} w={weight.name} per_channel={per_channel}"
+        try:
+            quantize(prep, trial, get_qnn_qdq_config(prep, Reader(input_name), activation_type=activation,
+                     weight_type=weight, per_channel=per_channel))
+            score = psnr(src, trial)
+            print(f"QUANT {name} [{label}]: {score:.1f} дБ", flush=True)
+            if score > best:
+                best = score
+                os.replace(trial, out)
+        except Exception as e:
+            print(f"QUANT {name} [{label}] не удалось: {type(e).__name__}: {str(e)[:200]}", flush=True)
+    # плохую копию не кладём в APK: лучше FP16 или CPU
+    if best < 30 and os.path.exists(out):
+        os.remove(out)
+        print(f"::warning::{name}: лучший результат {best:.1f} дБ, версия для NPU не включена", flush=True)

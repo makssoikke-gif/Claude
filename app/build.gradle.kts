@@ -13,6 +13,11 @@ android {
         versionName = "4.0"
         ndk { abiFilters += "arm64-v8a" }
     }
+    signingConfigs {
+        getByName("debug") {
+            System.getenv("KEYSTORE")?.let { storeFile = file(it) }
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
