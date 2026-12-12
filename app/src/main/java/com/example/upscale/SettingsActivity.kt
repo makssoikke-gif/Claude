@@ -62,7 +62,7 @@ class SettingsActivity : Activity() {
         root.addView(report)
 
         toggle("Сохранять и оригинал", p.keepOriginal) { p.keepOriginal = it }
-        toggle("Полное разрешение сенсора, если доступно", p.fullRes) { p.fullRes = it }
+        toggle("Полный сенсор в режиме AI Фото (в Ultra HD всегда)", p.fullRes) { p.fullRes = it }
         toggle("Сетка", p.grid) { p.grid = it }
         toggle("Звук затвора", p.sound) { p.sound = it }
         setContentView(ScrollView(this).apply {

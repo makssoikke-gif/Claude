@@ -25,6 +25,11 @@ class Prefs(context: Context) {
     /** AI работает только при зуме строго больше этого; 0 значит всегда. */
     var aiFrom: Int get() = p.getInt("aiFrom", 6); set(v) = p.edit().putInt("aiFrom", v).apply()
 
+    /** 0 Ultra HD, 1 фото, 2 AI фото */
+    var mode: Int get() = p.getInt("mode", 2); set(v) = p.edit().putInt("mode", v).apply()
+    /** 0 = 4:3, 1 = 16:9, 2 = 1:1 */
+    var format: Int get() = p.getInt("format", 0); set(v) = p.edit().putInt("format", v).apply()
+
     var burst: Boolean get() = p.getBoolean("burst", false); set(v) = p.edit().putBoolean("burst", v).apply()
     var burstFrames: Int get() = p.getInt("burstFrames", 6); set(v) = p.edit().putInt("burstFrames", v).apply()
 

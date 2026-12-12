@@ -62,7 +62,7 @@ object Processor {
     }
 
     /** Вызывать из главного потока. crop: во сколько раз вырезать центр. */
-    fun add(context: Context, jpeg: ByteArray, crop: Float, keepOriginal: Boolean, realSide: Int = 0) {
+    fun add(context: Context, jpeg: ByteArray, crop: Float, keepOriginal: Boolean, realSide: Int = 0, aspect: Float = 0f) {
         val app = context.applicationContext
         val prefs = Prefs(app)
         val model = prefs.modelFile
@@ -78,8 +78,8 @@ object Processor {
             try {
                 // без кропа пишем исходные байты, чтобы не терять качество и EXIF
                 original = save(app, "$name.jpg") { out ->
-                    if (crop <= 1.01f) out.write(jpeg)
-                    else decode(jpeg, crop, 8192).compress(Bitmap.CompressFormat.JPEG, 97, out)
+                    if (crop <= 1.01f && aspect == 0f) out.write(jpeg)
+                    else decode(jpeg, crop, 8192, aspect).compress(Bitmap.CompressFormat.JPEG, 97, out)
                 }
                 update { last = original }
             } catch (e: Throwable) {
@@ -87,7 +87,7 @@ object Processor {
             }
             ai.execute {
                 try {
-                    val input = decode(jpeg, crop, side)
+                    val input = decode(jpeg, crop, side, aspect)
                     val u = engine(app)
                     val start = System.currentTimeMillis()
                     val inputSize = "${input.width}×${input.height}"
@@ -115,7 +115,7 @@ object Processor {
     }
 
     /** Серия: склейка кадров, затем по желанию AI. */
-    fun addBurst(context: Context, jpegs: List<ByteArray>, crop: Float, useAi: Boolean, keepOriginal: Boolean, realSide: Int) {
+    fun addBurst(context: Context, jpegs: List<ByteArray>, crop: Float, useAi: Boolean, keepOriginal: Boolean, realSide: Int, aspect: Float = 0f) {
         val app = context.applicationContext
         val prefs = Prefs(app)
         val model = prefs.modelFile
@@ -130,12 +130,12 @@ object Processor {
                 val start = System.currentTimeMillis()
                 if (keepOriginal) {
                     val uri = save(app, "$name.jpg") { out ->
-                        if (crop <= 1.01f) out.write(jpegs[0])
-                        else decode(jpegs[0], crop, 8192).compress(Bitmap.CompressFormat.JPEG, 97, out)
+                        if (crop <= 1.01f && aspect == 0f) out.write(jpegs[0])
+                        else decode(jpegs[0], crop, 8192, aspect).compress(Bitmap.CompressFormat.JPEG, 97, out)
                     }
                     update { last = uri }
                 }
-                val fused = look.apply(fuse(jpegs, crop))
+                val fused = look.apply(fuse(jpegs, crop, aspect))
                 var result = fused
                 var how = "серия ${jpegs.size}"
                 if (useAi) {
@@ -154,7 +154,7 @@ object Processor {
             } catch (e: Throwable) {
                 update { error = "Серия не обработана: ${e.message}" }
                 // не теряем снимок: хотя бы первый кадр
-                if (!keepOriginal) savePlain(app, jpegs[0], crop)
+                if (!keepOriginal) savePlain(app, jpegs[0], crop, aspect)
             } finally {
                 update { pending--; percent = 0 }
             }
@@ -162,14 +162,13 @@ object Processor {
     }
 
     /** Кроп всех кадров с полями, склейка и поворот по EXIF. */
-    private fun fuse(jpegs: List<ByteArray>, crop: Float): Bitmap {
+    private fun fuse(jpegs: List<ByteArray>, crop: Float, aspect: Float): Bitmap {
         val margin = 48
         var scale = 1
         val bitmaps = jpegs.map { jpeg ->
             @Suppress("DEPRECATION")
             val decoder = BitmapRegionDecoder.newInstance(jpeg, 0, jpeg.size, false)!!
-            val w = (decoder.width / crop).toInt()
-            val h = (decoder.height / crop).toInt()
+            val (w, h) = frameSize(decoder.width, decoder.height, crop, aspect)
             val mx = minOf(margin, (decoder.width - w) / 2)
             val my = minOf(margin, (decoder.height - h) / 2)
             val m = minOf(mx, my)
@@ -209,15 +208,15 @@ object Processor {
     }
 
     /** Режим без AI: только кроп и сохранение. */
-    fun savePlain(context: Context, jpeg: ByteArray, crop: Float) {
+    fun savePlain(context: Context, jpeg: ByteArray, crop: Float, aspect: Float = 0f) {
         val app = context.applicationContext
         val look = Look(Prefs(app))
         val name = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         io.execute {
             try {
                 val uri = save(app, "$name.jpg") { out ->
-                    if (crop <= 1.01f && !look.active) out.write(jpeg)
-                    else look.apply(decode(jpeg, crop, if (look.active) 6144 else 8192))
+                    if (crop <= 1.01f && aspect == 0f && !look.active) out.write(jpeg)
+                    else look.apply(decode(jpeg, crop, if (look.active) 6144 else 8192, aspect))
                         .compress(Bitmap.CompressFormat.JPEG, 97, out)
                 }
                 update { last = uri }
@@ -228,11 +227,10 @@ object Processor {
     }
 
     /** Центральный кроп, поворот по EXIF и уменьшение до maxSide. */
-    private fun decode(jpeg: ByteArray, crop: Float, maxSide: Int): Bitmap {
+    private fun decode(jpeg: ByteArray, crop: Float, maxSide: Int, aspect: Float = 0f): Bitmap {
         @Suppress("DEPRECATION")
         val decoder = BitmapRegionDecoder.newInstance(jpeg, 0, jpeg.size, false)!!
-        val w = (decoder.width / crop).toInt().coerceAtLeast(1)
-        val h = (decoder.height / crop).toInt().coerceAtLeast(1)
+        val (w, h) = frameSize(decoder.width, decoder.height, crop, aspect)
         val left = (decoder.width - w) / 2
         val top = (decoder.height - h) / 2
         var sample = 1
@@ -249,6 +247,19 @@ object Processor {
         }
         val m = Matrix().apply { postScale(k, k); postRotate(degrees) }
         return Bitmap.createBitmap(region, 0, 0, region.width, region.height, m, true)
+    }
+
+    /** Размер центрального кропа: сначала зум, затем формат кадра. */
+    private fun frameSize(width: Int, height: Int, crop: Float, aspect: Float): Pair<Int, Int> {
+        var w = width / crop
+        var h = height / crop
+        if (aspect > 0f) {
+            var long = maxOf(w, h)
+            var short = minOf(w, h)
+            if (long / short > aspect) long = short * aspect else short = long / aspect
+            if (w >= h) { w = long; h = short } else { w = short; h = long }
+        }
+        return w.toInt().coerceAtLeast(1) to h.toInt().coerceAtLeast(1)
     }
 
     /** Время съёмки из имени файла, если в EXIF его нет: чтобы галерея сортировала всё одинаково. */
