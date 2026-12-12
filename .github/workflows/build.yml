@@ -19,14 +19,16 @@ jobs:
           key: debug-keystore-v1
       - name: Prepare models
         run: |
-          pip install onnx numpy
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install onnx onnxruntime numpy spandrel
           mkdir -p app/src/main/assets models
           base=https://huggingface.co/thisismert/real-esrgan-onnx/resolve/main/onnx
-          for m in realesr-general-x4v3 realesr-general-wdn-x4v3 RealESRGAN_x4plus RealESRGAN_x4plus_anime_6B; do
+          for m in realesr-general-x4v3 realesr-general-wdn-x4v3; do
             curl -fL --retry 3 -o models/$m.onnx $base/$m.onnx
           done
           python tools/blend.py models/realesr-general-x4v3.onnx models/realesr-general-wdn-x4v3.onnx app/src/main/assets
-          cp models/RealESRGAN_x4plus.onnx models/RealESRGAN_x4plus_anime_6B.onnx app/src/main/assets/
+          python tools/export.py app/src/main/assets
+          ls -lh app/src/main/assets
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:

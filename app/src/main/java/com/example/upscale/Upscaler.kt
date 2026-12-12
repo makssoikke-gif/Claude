@@ -12,7 +12,6 @@ import java.nio.ByteOrder
 private const val TILE = 128
 private const val PAD = 10
 private const val CORE = TILE - 2 * PAD
-private const val S = 4
 
 /** Вызывать из одного потока. Сессия держится открытой между снимками. */
 class Upscaler(private val context: Context) {
@@ -37,10 +36,9 @@ class Upscaler(private val context: Context) {
         val w = src.width
         val h = src.height
         val px = IntArray(w * h).also { src.getPixels(it, 0, w, 0, 0, w, h) }
-        val out = Bitmap.createBitmap(w * S, h * S, Bitmap.Config.ARGB_8888)
+        var out: Bitmap? = null
         val input = ByteBuffer.allocateDirect(3 * TILE * TILE * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         val total = ((w + CORE - 1) / CORE) * ((h + CORE - 1) / CORE)
-        val o = TILE * S
         var n = 0
         for (y in 0 until h step CORE) for (x in 0 until w step CORE) {
             for (j in 0 until TILE) for (i in 0 until TILE) {
@@ -57,18 +55,22 @@ class Upscaler(private val context: Context) {
                     FloatArray(buf.remaining()).also { buf.get(it) }
                 }
             }
-            val cw = minOf(CORE, w - x) * S
-            val ch = minOf(CORE, h - y) * S
+            // масштаб модели (1, 2 или 4) виден по размеру выхода
+            val scale = Math.round(Math.sqrt(data.size / 3.0)).toInt() / TILE
+            val o = TILE * scale
+            val result = out ?: Bitmap.createBitmap(w * scale, h * scale, Bitmap.Config.ARGB_8888).also { out = it }
+            val cw = minOf(CORE, w - x) * scale
+            val ch = minOf(CORE, h - y) * scale
             val tile = IntArray(cw * ch)
             for (j in 0 until ch) for (i in 0 until cw) {
-                val at = (j + PAD * S) * o + i + PAD * S
+                val at = (j + PAD * scale) * o + i + PAD * scale
                 var rgb = 0xFF
                 for (c in 0..2) rgb = (rgb shl 8) or (data[c * o * o + at] * 255f + 0.5f).toInt().coerceIn(0, 255)
                 tile[j * cw + i] = rgb
             }
-            out.setPixels(tile, 0, cw, x * S, y * S, cw, ch)
+            result.setPixels(tile, 0, cw, x * scale, y * scale, cw, ch)
             progress(++n * 100 / total)
         }
-        return out
+        return out!!
     }
 }

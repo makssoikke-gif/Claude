@@ -17,10 +17,12 @@ class SettingsActivity : Activity() {
         title("Настройки", 26f)
 
         title("Модель AI")
-        choice(listOf("General v3 (быстрая)", "x4plus (очень медленная)", "Anime 6B (рисунки)"), p.model) { p.model = it }
+        val files = assets.list("")!!.toSet()
+        val models = MODELS.filter { (id, _) -> (if (id == "general") "general-dn50" else id) + ".onnx" in files }
+        choice(models.map { it.second }, models.indexOfFirst { it.first == p.model }.coerceAtLeast(0)) { p.model = models[it].first }
         title("Шумодав (только General v3)")
         choice(listOf("0", "0.25", "0.5", "0.75", "1"), p.denoise / 25) { p.denoise = it * 25 }
-        title("Вход модели, выход в 4 раза больше")
+        title("Размер входа модели (выход больше в 1, 2 или 4 раза)")
         val sides = listOf(256, 512, 1024, 1536)
         choice(sides.map { "$it px" }, sides.indexOf(p.side).coerceAtLeast(0)) { p.side = sides[it] }
 

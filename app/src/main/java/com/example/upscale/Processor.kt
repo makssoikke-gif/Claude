@@ -44,6 +44,7 @@ object Processor {
         val prefs = Prefs(app)
         val model = prefs.modelFile
         val side = prefs.side
+        val look = Look(prefs)
         val name = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         pending++
         error = null
@@ -64,7 +65,7 @@ object Processor {
                 try {
                     val input = decode(jpeg, crop, side)
                     val u = upscaler ?: Upscaler(app).also { upscaler = it }
-                    val result = u.run(input, model) { p -> update { percent = p } }
+                    val result = look.apply(u.run(input, model) { p -> update { percent = p } })
                     val uri = save(app, "${name}_AI.jpg") { result.compress(Bitmap.CompressFormat.JPEG, 95, it) }
                     result.recycle()
                     val saved = original
@@ -82,12 +83,14 @@ object Processor {
     /** Режим без AI: только кроп и сохранение. */
     fun savePlain(context: Context, jpeg: ByteArray, crop: Float) {
         val app = context.applicationContext
+        val look = Look(Prefs(app))
         val name = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         io.execute {
             try {
                 val uri = save(app, "$name.jpg") { out ->
-                    if (crop <= 1.01f) out.write(jpeg)
-                    else decode(jpeg, crop, 8192).compress(Bitmap.CompressFormat.JPEG, 97, out)
+                    if (crop <= 1.01f && !look.active) out.write(jpeg)
+                    else look.apply(decode(jpeg, crop, if (look.active) 6144 else 8192))
+                        .compress(Bitmap.CompressFormat.JPEG, 97, out)
                 }
                 update { last = uri }
             } catch (e: Throwable) {

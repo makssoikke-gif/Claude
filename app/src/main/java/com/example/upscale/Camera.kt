@@ -13,6 +13,7 @@ import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Range
 import android.util.Size
 import android.view.Surface
 import java.util.concurrent.Executor
@@ -48,6 +49,17 @@ class Camera(
     /** Аппаратные границы зума; дальше до 30× режется программно. */
     val minZoom: Float = zoomRange?.lower ?: 1f
     val maxHardwareZoom: Float = zoomRange?.upper ?: 1f
+
+    private val manualSupported = info.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+        ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
+    val isoRange: Range<Int>? = info.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE).takeIf { manualSupported }
+    val timeRange: Range<Long>? = info.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE).takeIf { manualSupported }
+    val evRange: Range<Int> = info.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
+    val evStep: Float = info.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
+    private var manual = false
+    private var ev = 0
+    private var iso = 100
+    private var time = 10_000_000L
 
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
@@ -152,14 +164,27 @@ class Camera(
         }
     }
 
-    private fun applySettings(r: CaptureRequest.Builder, ratio: Float) {
+    private fun applySettings(r: CaptureRequest.Builder, ratio: Float, still: Boolean = false) {
         if (Build.VERSION.SDK_INT >= 30 && zoomRange != null) r.set(CaptureRequest.CONTROL_ZOOM_RATIO, ratio)
         val ae = when {
             !hasFlash || flash == 0 -> CaptureRequest.CONTROL_AE_MODE_ON
             flash == 1 -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
             else -> CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
         }
-        r.set(CaptureRequest.CONTROL_AE_MODE, ae)
+        val isoLimits = isoRange
+        val timeLimits = timeRange
+        if (manual && isoLimits != null && timeLimits != null) {
+            val exposure = time.coerceIn(timeLimits.lower, timeLimits.upper)
+            r.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            r.set(CaptureRequest.SENSOR_SENSITIVITY, iso.coerceIn(isoLimits.lower, isoLimits.upper))
+            r.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
+            r.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposure, 33_333_333L))
+            r.set(CaptureRequest.FLASH_MODE, if (hasFlash && flash == 2 && still) CaptureRequest.FLASH_MODE_SINGLE else CaptureRequest.FLASH_MODE_OFF)
+        } else {
+            r.set(CaptureRequest.CONTROL_AE_MODE, ae)
+            r.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+            r.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev.coerceIn(evRange.lower, evRange.upper))
+        }
     }
 
     private fun repeat(callback: CameraCaptureSession.CaptureCallback? = null) {
@@ -177,6 +202,9 @@ class Camera(
 
     fun setZoom(value: Float) = safely { zoom = value; repeat() }
     fun setFlash(value: Int) = safely { flash = value; repeat() }
+    fun setExposure(isManual: Boolean, evIndex: Int, isoValue: Int, nanos: Long) = safely {
+        manual = isManual; ev = evIndex; iso = isoValue; time = nanos; repeat()
+    }
 
     /** x, y: точка касания в долях видимого кадра (0..1). */
     fun focus(x: Float, y: Float) = safely {
@@ -204,7 +232,7 @@ class Camera(
         if (busy || session == null) return false
         busy = true
         safely {
-            if (!hasFlash || flash == 0) { capture(total, rotation); return@safely }
+            if (!hasFlash || flash == 0 || manual) { capture(total, rotation); return@safely }
             // перед вспышкой даём автоэкспозиции сделать предвспышку
             val r = request!!
             var frames = 0
@@ -239,7 +267,7 @@ class Camera(
         val r = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
         r.addTarget(target.surface)
         r.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-        applySettings(r, ratio)
+        applySettings(r, ratio, true)
         val degrees = if (isFront) (sensorOrientation - rotation + 360) % 360 else (sensorOrientation + rotation) % 360
         r.set(CaptureRequest.JPEG_ORIENTATION, degrees)
         r.set(CaptureRequest.JPEG_QUALITY, 97.toByte())

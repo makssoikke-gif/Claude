@@ -6,6 +6,8 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaActionSound
@@ -13,7 +15,9 @@ import android.os.Bundle
 import android.util.Size
 import android.view.*
 import android.widget.*
-import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
     private lateinit var prefs: Prefs
@@ -26,6 +30,14 @@ class MainActivity : Activity() {
     private lateinit var thumb: ImageView
     private lateinit var aiMode: TextView
     private lateinit var photoMode: TextView
+    private lateinit var panel: LinearLayout
+    private lateinit var exposureButton: TextView
+    private lateinit var colorButton: TextView
+    private var openPanel = 0 // 0 закрыта, 1 экспозиция, 2 цвет
+    private var manualExposure = false
+    private var ev = 0
+    private var iso = 200
+    private var shutterNanos = 16_666_666L
     private val rotating = mutableListOf<View>()
     private val sound = MediaActionSound()
 
@@ -103,7 +115,21 @@ class MainActivity : Activity() {
         middle.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         wheel = ZoomWheel(this) { applyZoom(it) }
         middle.addView(wheel, FrameLayout.LayoutParams(-1, px(130), Gravity.BOTTOM))
+        panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xCC000000.toInt())
+            setPadding(px(16), px(4), px(16), px(8))
+            visibility = View.GONE
+        }
+        middle.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = px(130) })
         root.addView(middle, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val tools = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        exposureButton = label("☀ Экспозиция", 13f) { openPanel = if (openPanel == 1) 0 else 1; showPanel() }
+        colorButton = label("◐ Цвет", 13f) { openPanel = if (openPanel == 2) 0 else 2; showPanel() }
+        tools.addView(exposureButton)
+        tools.addView(colorButton)
+        root.addView(tools, LinearLayout.LayoutParams(-1, px(36)))
 
         // режимы
         val modes = LinearLayout(this).apply { gravity = Gravity.CENTER }
@@ -123,14 +149,14 @@ class MainActivity : Activity() {
             setOnClickListener { openLast() }
         }
         val shutter = Shutter(this).apply { contentDescription = "Снять"; setOnClickListener { onShutter() } }
-        val flip = label("⟲", 28f) { front = !front; wheel.set(1f); restart() }.apply {
+        val flip = label("⟲", 28f) { front = !front; wheel.set(1f); manualExposure = false; ev = 0; restart() }.apply {
             background = circle(0xFF222222.toInt())
             contentDescription = "Сменить камеру"
         }
         bottom.addView(thumb, FrameLayout.LayoutParams(px(56), px(56), Gravity.CENTER_VERTICAL or Gravity.START).apply { marginStart = px(36) })
         bottom.addView(shutter, FrameLayout.LayoutParams(px(80), px(80), Gravity.CENTER))
         bottom.addView(flip, FrameLayout.LayoutParams(px(56), px(56), Gravity.CENTER_VERTICAL or Gravity.END).apply { marginEnd = px(36) })
-        root.addView(bottom, LinearLayout.LayoutParams(-1, px(120)))
+        root.addView(bottom, LinearLayout.LayoutParams(-1, px(108)))
         setContentView(root)
         rotating.addAll(listOf(flashButton, timerButton, settings, thumb, flip))
 
@@ -159,6 +185,87 @@ class MainActivity : Activity() {
             override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) {}
             override fun onSurfaceTextureDestroyed(s: SurfaceTexture): Boolean { stop(); return true }
             override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
+        }
+    }
+
+    private fun choices(items: List<String>, selected: Int, pick: (Int) -> Unit) {
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        items.forEachIndexed { i, item ->
+            row.addView(label(item, 14f) { pick(i) }.apply { setTextColor(if (i == selected) ACCENT else Color.WHITE) })
+        }
+        panel.addView(row)
+    }
+
+    private fun slider(max: Int, value: Int, text: (Int) -> String, change: (Int) -> Unit) {
+        val title = label(text(value), 12f).apply { setPadding(0, 0, 0, 0) }
+        panel.addView(title)
+        panel.addView(SeekBar(this).apply {
+            this.max = max
+            progress = value
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) {
+                    if (!user) return
+                    title.text = text(p)
+                    change(p)
+                }
+                override fun onStartTrackingTouch(s: SeekBar) {}
+                override fun onStopTrackingTouch(s: SeekBar) {}
+            })
+        })
+    }
+
+    private fun sendExposure() {
+        camera?.setExposure(manualExposure, ev, iso, shutterNanos)
+        exposureButton.setTextColor(if (manualExposure || ev != 0) ACCENT else Color.WHITE)
+    }
+
+    private fun showColor() {
+        val look = Look(prefs)
+        texture.setLayerPaint(if (look.mode == 2) Paint().apply { colorFilter = ColorMatrixColorFilter(look.manualMatrix()) } else null)
+        colorButton.setTextColor(if (look.active) ACCENT else Color.WHITE)
+    }
+
+    private fun shutterText(nanos: Long) =
+        if (nanos >= 500_000_000L) "%.1f с".format(nanos / 1e9) else "1/${(1e9 / nanos).roundToInt()} с"
+
+    private fun showPanel() {
+        panel.removeAllViews()
+        panel.visibility = if (openPanel == 0) View.GONE else View.VISIBLE
+        if (openPanel == 1) {
+            val cam = camera ?: return
+            choices(listOf("Авто", "Вручную"), if (manualExposure) 1 else 0) {
+                if (it == 1 && cam.isoRange == null) status.text = "Камера не даёт ручную экспозицию"
+                else { manualExposure = it == 1; sendExposure(); showPanel() }
+            }
+            val isoRange = cam.isoRange
+            val timeRange = cam.timeRange
+            if (manualExposure && isoRange != null && timeRange != null) {
+                // обе шкалы логарифмические
+                val isoSpan = ln(isoRange.upper.toDouble() / isoRange.lower)
+                slider(100, (ln(iso.toDouble() / isoRange.lower) / isoSpan * 100).roundToInt().coerceIn(0, 100),
+                    { "ISO ${(isoRange.lower * (isoRange.upper.toDouble() / isoRange.lower).pow(it / 100.0)).roundToInt()}" }) {
+                    iso = (isoRange.lower * (isoRange.upper.toDouble() / isoRange.lower).pow(it / 100.0)).roundToInt()
+                    sendExposure()
+                }
+                val low = timeRange.lower.toDouble()
+                val high = minOf(timeRange.upper, 1_000_000_000L).toDouble()
+                fun time(p: Int) = (low * (high / low).pow(p / 100.0)).toLong()
+                slider(100, (ln(shutterNanos / low) / ln(high / low) * 100).roundToInt().coerceIn(0, 100),
+                    { "Выдержка ${shutterText(time(it))}" }) { shutterNanos = time(it); sendExposure() }
+            } else {
+                val range = cam.evRange
+                slider(range.upper - range.lower, ev - range.lower,
+                    { "Коррекция %+.1f EV".format((it + range.lower) * cam.evStep) }) { ev = it + range.lower; sendExposure() }
+            }
+        } else if (openPanel == 2) {
+            choices(listOf("Выкл", "Авто", "Вручную"), prefs.colorMode) { prefs.colorMode = it; showColor(); showPanel() }
+            if (prefs.colorMode == 1) panel.addView(label("Баланс белого и уровни подбираются при сохранении", 12f))
+            if (prefs.colorMode == 2) {
+                for ((key, name) in listOf("temp" to "Температура", "tint" to "Оттенок", "sat" to "Насыщенность",
+                    "contrast" to "Контраст", "bright" to "Яркость")) {
+                    slider(200, prefs.color(key) + 100, { "$name ${it - 100}" }) { prefs.setColor(key, it - 100); showColor() }
+                }
+            }
         }
     }
 
@@ -222,6 +329,8 @@ class MainActivity : Activity() {
                     sensorLabel = label
                     wheel.minZoom = camera?.minZoom ?: 1f
                     camera?.setFlash(prefs.flash)
+                    sendExposure()
+                    showPanel()
                     applyZoom(wheel.zoom)
                     showProgress()
                 },
@@ -277,6 +386,7 @@ class MainActivity : Activity() {
         resumed = true
         orientation.enable()
         showToggles()
+        showColor()
         Processor.listener = { showProgress() }
         shownThumb = null
         showProgress()

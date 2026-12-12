@@ -5,7 +5,7 @@ import android.content.Context
 class Prefs(context: Context) {
     private val p = context.getSharedPreferences("camera", Context.MODE_PRIVATE)
 
-    var model: Int get() = p.getInt("model", 0); set(v) = p.edit().putInt("model", v).apply()
+    var model: String get() = p.getString("modelId", "general")!!; set(v) = p.edit().putString("modelId", v).apply()
     var side: Int get() = p.getInt("side", 1024); set(v) = p.edit().putInt("side", v).apply()
     var denoise: Int get() = p.getInt("denoise", 50); set(v) = p.edit().putInt("denoise", v).apply()
     var keepOriginal: Boolean get() = p.getBoolean("original", true); set(v) = p.edit().putBoolean("original", v).apply()
@@ -15,10 +15,23 @@ class Prefs(context: Context) {
     var flash: Int get() = p.getInt("flash", 0); set(v) = p.edit().putInt("flash", v).apply()
     var timer: Int get() = p.getInt("timer", 0); set(v) = p.edit().putInt("timer", v).apply()
 
-    val modelFile: String
-        get() = when (model) {
-            1 -> "RealESRGAN_x4plus.onnx"
-            2 -> "RealESRGAN_x4plus_anime_6B.onnx"
-            else -> "general-dn$denoise.onnx"
-        }
+    /** 0 выкл, 1 авто, 2 вручную */
+    var colorMode: Int get() = p.getInt("colorMode", 0); set(v) = p.edit().putInt("colorMode", v).apply()
+    fun color(key: String) = p.getInt("color_$key", 0)
+    fun setColor(key: String, v: Int) = p.edit().putInt("color_$key", v).apply()
+
+    val modelFile: String get() = if (model == "general") "general-dn$denoise.onnx" else "$model.onnx"
 }
+
+/** Модели в порядке показа; в настройках видны те, что попали в APK. */
+val MODELS = listOf(
+    "general" to "General v3: быстрая, универсальная",
+    "animevideov3" to "AnimeVideo v3: самая быстрая, рисунки и видеокадры",
+    "swinir_s" to "SwinIR-S: для чистых фото, без дорисовки, медленная",
+    "anime6b" to "Anime 6B: аниме и иллюстрации",
+    "x2plus" to "x2plus: увеличение в 2 раза, тяжёлая",
+    "x4plus" to "x4plus: дорисовывает текстуры, очень тяжёлая",
+    "x4net" to "RealESRNet x4: мягче и без выдуманных текстур, очень тяжёлая",
+    "bsrgan" to "BSRGAN: для сильно испорченных фото, очень тяжёлая",
+    "scunet" to "SCUNet: только шумодав без увеличения, очень тяжёлая",
+)
