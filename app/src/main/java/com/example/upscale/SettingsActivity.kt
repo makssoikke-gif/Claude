@@ -1,6 +1,8 @@
 package com.example.upscale
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
@@ -41,6 +43,13 @@ class SettingsActivity : Activity() {
                     report.append(line + "\n")
                     if (line == "Замер окончен.") button.isEnabled = true
                 }
+            }
+        })
+        root.addView(Button(this).apply {
+            text = "Скопировать отчёт"
+            setOnClickListener {
+                getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("report", report.text))
             }
         })
         root.addView(report)

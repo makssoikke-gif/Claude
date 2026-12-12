@@ -1,12 +1,14 @@
 package com.example.upscale
 
 import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtLoggingLevel
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.PowerManager
+import android.util.Log
 import android.system.Os
 import java.io.File
 import java.nio.ByteBuffer
@@ -46,10 +48,11 @@ class Upscaler(private val context: Context) {
         return file.absolutePath
     }
 
-    private fun create(name: String, engine: Int, threads: Int): OrtSession {
+    private fun create(name: String, engine: Int, threads: Int, verbose: Boolean = false): OrtSession {
         val path = extract(name)
         return OrtSession.SessionOptions().use { o ->
             o.setIntraOpNumThreads(threads)
+            if (verbose) o.setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE)
             // потоки не крутятся вхолостую: меньше нагрев
             o.addConfigEntry("session.intra_op.allow_spinning", "0")
             if (engine != CPU) {
@@ -180,6 +183,36 @@ class Upscaler(private val context: Context) {
         return out!!
     }
 
+    /** Повторяет запуск NPU с подробным логом и достаёт из logcat строки своего процесса. */
+    private fun npuLog(name: String, report: (String) -> Unit) {
+        try {
+            prefs.probing = NPU
+            val mark = "npu-log-${System.nanoTime()}"
+            Log.i("Upscale", mark)
+            try {
+                create(name, NPU, 4, verbose = true).close()
+                return // запустился, лог не нужен
+            } catch (e: Throwable) {
+                Log.i("Upscale", "NPU failed")
+            }
+            Thread.sleep(500)
+            val process = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "brief", "--pid=${android.os.Process.myPid()}"))
+            val lines = process.inputStream.bufferedReader().readLines()
+            val start = lines.indexOfLast { it.contains(mark) }
+            val wanted = Regex("(?i)qnn|htp|cdsp|adsp|fastrpc|remote_handle|skel|dlopen|linker")
+            val bad = Regex("(?i)fail|error|unable|cannot|can't|not found|not support|unsupported|denied|invalid|^[EW]/")
+            val found = lines.drop(start + 1).filter { wanted.containsMatchIn(it) && bad.containsMatchIn(it) }
+                .map { it.take(300) }.distinct()
+            report("\n--- Лог NPU ($name) ---")
+            if (found.isEmpty()) report("Подходящих строк нет, всего строк в логе: ${lines.size - start - 1}")
+            else found.take(40).forEach(report)
+        } catch (e: Throwable) {
+            report("Лог NPU не получен: ${e.message}")
+        } finally {
+            prefs.probing = CPU
+        }
+    }
+
     /** Замер одной плитки на всех вариантах для выбранной модели. */
     fun benchmark(model: String, report: (String) -> Unit) {
         session?.close()
@@ -223,5 +256,6 @@ class Upscaler(private val context: Context) {
             }
         }
         report("\nРасхождение больше 0.040 означает брак, такой вариант не используется.")
+        npuLog(candidates(model, NPU).first(), report)
     }
 }
