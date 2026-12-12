@@ -31,6 +31,10 @@ class SettingsActivity : Activity() {
         title("Включать AI при зуме больше")
         val from = listOf(0, 2, 4, 6, 10, 15)
         choice(from.map { if (it == 0) "всегда" else "$it×" }, from.indexOf(p.aiFrom).coerceAtLeast(0)) { p.aiFrom = from[it] }
+        toggle("Серия: склеивать несколько кадров", p.burst) { p.burst = it }
+        title("Кадров в серии")
+        val counts = listOf(3, 4, 6, 8)
+        choice(counts.map { "$it" }, counts.indexOf(p.burstFrames).coerceAtLeast(0)) { p.burstFrames = counts[it] }
         title("Чем считать")
         choice(listOf("CPU (надёжно)", "GPU (экспериментально)", "NPU (экспериментально)"), p.engine) { p.engine = it }
         title("Потоки CPU")

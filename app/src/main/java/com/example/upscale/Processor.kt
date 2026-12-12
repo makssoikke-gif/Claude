@@ -114,6 +114,95 @@ object Processor {
         }
     }
 
+    /** Серия: склейка кадров, затем по желанию AI. */
+    fun addBurst(context: Context, jpegs: List<ByteArray>, crop: Float, useAi: Boolean, keepOriginal: Boolean, realSide: Int) {
+        val app = context.applicationContext
+        val prefs = Prefs(app)
+        val model = prefs.modelFile
+        val cap = prefs.side
+        val look = Look(prefs)
+        val name = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        pending++
+        error = null
+        listener?.invoke()
+        ai.execute {
+            try {
+                val start = System.currentTimeMillis()
+                if (keepOriginal) {
+                    val uri = save(app, "$name.jpg") { out ->
+                        if (crop <= 1.01f) out.write(jpegs[0])
+                        else decode(jpegs[0], crop, 8192).compress(Bitmap.CompressFormat.JPEG, 97, out)
+                    }
+                    update { last = uri }
+                }
+                val fused = look.apply(fuse(jpegs, crop))
+                var result = fused
+                var how = "серия ${jpegs.size}"
+                if (useAi) {
+                    // склейка восстанавливает часть деталей, поэтому вход можно взять чуть больше одиночного
+                    val side = if (realSide > 0) minOf(cap, maxOf(realSide * 3 / 2, 64)) else cap
+                    val k = minOf(1f, side.toFloat() / maxOf(fused.width, fused.height))
+                    val input = Bitmap.createScaledBitmap(fused, (fused.width * k).toInt(), (fused.height * k).toInt(), true)
+                    val u = engine(app)
+                    result = u.run(input, model) { percentNow -> update { percent = percentNow } }
+                    how += " · ${u.used} · вход ${input.width}×${input.height}"
+                }
+                val suffix = if (useAi) "_AI" else "_SERIES"
+                val uri = save(app, "$name$suffix.jpg") { result.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+                val seconds = "%.1f".format((System.currentTimeMillis() - start) / 1000f)
+                update { info = "Готово за $seconds с · $how"; last = uri }
+            } catch (e: Throwable) {
+                update { error = "Серия не обработана: ${e.message}" }
+                // не теряем снимок: хотя бы первый кадр
+                if (!keepOriginal) savePlain(app, jpegs[0], crop)
+            } finally {
+                update { pending--; percent = 0 }
+            }
+        }
+    }
+
+    /** Кроп всех кадров с полями, склейка и поворот по EXIF. */
+    private fun fuse(jpegs: List<ByteArray>, crop: Float): Bitmap {
+        val margin = 48
+        var scale = 1
+        val bitmaps = jpegs.map { jpeg ->
+            @Suppress("DEPRECATION")
+            val decoder = BitmapRegionDecoder.newInstance(jpeg, 0, jpeg.size, false)!!
+            val w = (decoder.width / crop).toInt()
+            val h = (decoder.height / crop).toInt()
+            val mx = minOf(margin, (decoder.width - w) / 2)
+            val my = minOf(margin, (decoder.height - h) / 2)
+            val m = minOf(mx, my)
+            val region = decoder.decodeRegion(Rect((decoder.width - w) / 2 - m, (decoder.height - h) / 2 - m,
+                (decoder.width + w) / 2 + m, (decoder.height + h) / 2 + m), BitmapFactory.Options())
+            decoder.recycle()
+            region to m
+        }
+        val m = bitmaps[0].second
+        val first = bitmaps[0].first
+        // маленький кроп собираем на сетке вдвое плотнее
+        if (maxOf(first.width, first.height) - 2 * m <= 2048) scale = 2
+        val frames = bitmaps.map { (bitmap, _) ->
+            Frame(bitmap.width, bitmap.height) { y0, rows, out ->
+                bitmap.getPixels(out, 0, bitmap.width, 0, y0, bitmap.width, rows)
+            }
+        }
+        val width = (first.width - 2 * m) * scale
+        val out = Bitmap.createBitmap(width, (first.height - 2 * m) * scale, Bitmap.Config.ARGB_8888)
+        val threads = minOf(Prefs.FUSION_THREADS, Runtime.getRuntime().availableProcessors())
+        Fusion.fuse(frames, m, scale, threads, { y, rows, pixels -> out.setPixels(pixels, 0, width, 0, y, width, rows) },
+            { p -> update { percent = p } })
+        bitmaps.forEach { it.first.recycle() }
+        val degrees = when (ExifInterface(ByteArrayInputStream(jpegs[0])).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
+            3 -> 180f
+            6 -> 90f
+            8 -> 270f
+            else -> 0f
+        }
+        if (degrees == 0f) return out
+        return Bitmap.createBitmap(out, 0, 0, out.width, out.height, Matrix().apply { postRotate(degrees) }, true)
+    }
+
     fun skipped(from: Int) {
         info = "AI не нужен: зум до $from×"
         listener?.invoke()

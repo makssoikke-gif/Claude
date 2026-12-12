@@ -3,6 +3,8 @@ package com.example.upscale
 import android.content.Context
 
 class Prefs(context: Context) {
+    companion object { const val FUSION_THREADS = 6 }
+
     private val p = context.getSharedPreferences("camera", Context.MODE_PRIVATE)
 
     var model: String get() = p.getString("modelId", "general")!!; set(v) = p.edit().putString("modelId", v).apply()
@@ -22,6 +24,9 @@ class Prefs(context: Context) {
 
     /** AI работает только при зуме строго больше этого; 0 значит всегда. */
     var aiFrom: Int get() = p.getInt("aiFrom", 6); set(v) = p.edit().putInt("aiFrom", v).apply()
+
+    var burst: Boolean get() = p.getBoolean("burst", false); set(v) = p.edit().putBoolean("burst", v).apply()
+    var burstFrames: Int get() = p.getInt("burstFrames", 6); set(v) = p.edit().putInt("burstFrames", v).apply()
 
     /** 0 выкл, 1 авто, 2 вручную */
     var colorMode: Int get() = p.getInt("colorMode", 0); set(v) = p.edit().putInt("colorMode", v).apply()

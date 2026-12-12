@@ -26,7 +26,7 @@ class Camera(
     private val fullRes: Boolean,
     private val texture: SurfaceTexture,
     private val onReady: (String) -> Unit,
-    private val onPhoto: (ByteArray, Float) -> Unit,
+    private val onPhoto: (List<ByteArray>, Float) -> Unit,
     private val onError: (String) -> Unit,
 ) {
     private val manager = context.getSystemService(CameraManager::class.java)
@@ -72,6 +72,9 @@ class Camera(
     private var busy = false
     private var closed = false
     private var crop = 1f
+    private var expected = 1
+    private var burstId = 0
+    private val collected = mutableListOf<ByteArray>()
     /** Длинная сторона кадра сенсора для последнего снимка, в пикселях. */
     @Volatile var nativeSide = 0
         private set
@@ -112,14 +115,22 @@ class Camera(
         }
     }
 
-    private fun reader(size: Size) = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 1).apply {
+    /** Отдаёт всё, что пришло: один снимок или серию. */
+    private fun deliver() {
+        if (collected.isEmpty()) { busy = false; return }
+        val frames = collected.toList()
+        collected.clear()
+        val factor = crop
+        busy = false
+        main.post { onPhoto(frames, factor) }
+    }
+
+    private fun reader(size: Size, images: Int) = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, images).apply {
         setOnImageAvailableListener({ src ->
             src.acquireNextImage()?.use { img ->
                 val buf = img.planes[0].buffer
-                val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
-                val factor = crop
-                busy = false
-                main.post { onPhoto(bytes, factor) }
+                collected.add(ByteArray(buf.remaining()).also { buf.get(it) })
+                if (collected.size >= expected) deliver()
             }
         }, handler)
     }
@@ -130,8 +141,8 @@ class Camera(
             normal?.close()
             max?.close()
             val size = normalSize()
-            val n = reader(size).also { normal = it }
-            val m = maxSize?.let { reader(it) }.also { max = it }
+            val n = reader(size, 9).also { normal = it }
+            val m = maxSize?.let { reader(it, 1) }.also { max = it }
             texture.setDefaultBufferSize(1440, 1080)
             val p = preview ?: Surface(texture).also { preview = it }
             val outputs = mutableListOf(OutputConfiguration(p), OutputConfiguration(n.surface))
@@ -231,11 +242,15 @@ class Camera(
     }
 
     /** rotation: поворот телефона в градусах (0, 90, 180, 270). false, если камера ещё занята. */
-    fun shoot(total: Float, rotation: Int): Boolean {
+    fun shoot(total: Float, rotation: Int, frames: Int = 1): Boolean {
         if (busy || session == null) return false
         busy = true
         safely {
-            if (!hasFlash || flash == 0 || manual) { capture(total, rotation); return@safely }
+            expected = frames
+            collected.clear()
+            burstId++
+            // серия снимается без вспышки: кадры должны быть с одной экспозицией
+            if (frames > 1 || !hasFlash || flash == 0 || manual) { capture(total, rotation); return@safely }
             // перед вспышкой даём автоэкспозиции сделать предвспышку
             val r = request!!
             var frames = 0
@@ -263,7 +278,7 @@ class Camera(
         val d = device ?: return
         val s = session ?: return
         // полный сенсор не умеет 0.6×, там берём обычный режим
-        val full = max?.takeIf { total >= 1f }
+        val full = max?.takeIf { total >= 1f && expected == 1 }
         val target = full ?: normal ?: return
         nativeSide = maxOf(target.width, target.height)
         val ratio = if (full != null) 1f else total.coerceIn(minZoom, maxHardwareZoom)
@@ -278,7 +293,16 @@ class Camera(
         if (Build.VERSION.SDK_INT >= 31 && full != null) {
             r.set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
         }
-        s.capture(r.build(), object : CameraCaptureSession.CaptureCallback() {
+        if (expected > 1) {
+            r.set(CaptureRequest.CONTROL_AE_LOCK, true)
+            r.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+        }
+        val id = burstId
+        val callback = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureSequenceCompleted(s: CameraCaptureSession, sequenceId: Int, frameNumber: Long) {
+                // если часть кадров потерялась, не ждём вечно
+                handler.postDelayed({ if (busy && id == burstId) deliver() }, 3000)
+            }
             override fun onCaptureCompleted(s: CameraCaptureSession, q: CaptureRequest, result: TotalCaptureResult) {
                 safely { repeat() }
             }
@@ -287,7 +311,9 @@ class Camera(
                 if (full != null) { fail("Полный сенсор не сработал, переключаюсь"); start(null) }
                 else fail("Снимок не получился")
             }
-        }, handler)
+        }
+        if (expected > 1) s.captureBurst(List(expected) { r.build() }, callback, handler)
+        else s.capture(r.build(), callback, handler)
     }
 
     fun close() {

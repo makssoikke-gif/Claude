@@ -33,6 +33,7 @@ class MainActivity : Activity() {
     private lateinit var panel: LinearLayout
     private lateinit var exposureButton: TextView
     private lateinit var colorButton: TextView
+    private lateinit var burstButton: TextView
     private var openPanel = 0 // 0 закрыта, 1 экспозиция, 2 цвет
     private var manualExposure = false
     private var ev = 0
@@ -137,6 +138,8 @@ class MainActivity : Activity() {
         colorButton = label("◐ Цвет", 13f) { openPanel = if (openPanel == 2) 0 else 2; showPanel() }
         tools.addView(exposureButton)
         tools.addView(colorButton)
+        burstButton = label("▣ Серия", 13f) { prefs.burst = !prefs.burst; showToggles() }
+        tools.addView(burstButton)
         root.addView(tools, LinearLayout.LayoutParams(-1, px(36)))
 
         // режимы
@@ -297,13 +300,14 @@ class MainActivity : Activity() {
         aiMode.setTextColor(if (ai) ACCENT else Color.WHITE)
         photoMode.setTextColor(if (ai) Color.WHITE else ACCENT)
         overlay.grid = prefs.grid
+        burstButton.setTextColor(if (prefs.burst) ACCENT else Color.WHITE)
     }
 
     private fun showProgress() {
         val error = Processor.error
         status.text = when {
             error != null -> error
-            Processor.pending > 0 -> "AI обработка ${Processor.percent}%" +
+            Processor.pending > 0 -> "Обработка ${Processor.percent}%" +
                 if (Processor.pending > 1) " · в очереди ${Processor.pending}" else ""
             else -> Processor.info ?: sensorLabel
         }
@@ -346,19 +350,17 @@ class MainActivity : Activity() {
                     applyZoom(wheel.zoom)
                     showProgress()
                 },
-                onPhoto = { bytes, crop ->
+                onPhoto = { frames, crop ->
+                    val skip = ai && prefs.aiFrom > 0 && shotZoom <= prefs.aiFrom + 0.05f
+                    // реальных пикселей сенсора в кадре: остальное дорисовано интерполяцией
+                    val real = ((camera?.nativeSide ?: 0) / maxOf(shotZoom, 1f)).toInt()
                     when {
-                        !ai -> savePlain(bytes, crop)
-                        // до порога зума снимок хорош сам по себе, нейросеть только навредит
-                        shotZoom <= prefs.aiFrom + 0.05f && prefs.aiFrom > 0 -> {
-                            savePlain(bytes, crop)
-                            Processor.skipped(prefs.aiFrom)
+                        frames.size > 1 -> Processor.addBurst(this, frames, crop, ai && !skip, prefs.keepOriginal, real)
+                        !ai || skip -> {
+                            savePlain(frames[0], crop)
+                            if (skip) Processor.skipped(prefs.aiFrom)
                         }
-                        else -> {
-                            // реальных пикселей сенсора в кадре: остальное дорисовано интерполяцией
-                            val real = ((camera?.nativeSide ?: 0) / maxOf(shotZoom, 1f)).toInt()
-                            Processor.add(this, bytes, crop, prefs.keepOriginal, real)
-                        }
+                        else -> Processor.add(this, frames[0], crop, prefs.keepOriginal, real)
                     }
                 },
                 onError = { status.text = it })
@@ -376,7 +378,7 @@ class MainActivity : Activity() {
 
     private fun onShutter() {
         if (counting) return
-        if (Processor.pending >= 5) { status.text = "Подождите, очередь обработки заполнена"; return }
+        if (Processor.pending >= (if (prefs.burst) 2 else 5)) { status.text = "Подождите, очередь обработки заполнена"; return }
         var left = prefs.timer
         if (left == 0) { shoot(); return }
         counting = true
@@ -392,7 +394,9 @@ class MainActivity : Activity() {
 
     private fun shoot() {
         val zoom = wheel.zoom
-        if (camera?.shoot(zoom, rotation) != true) return
+        val frames = if (prefs.burst) prefs.burstFrames else 1
+        if (camera?.shoot(zoom, rotation, frames) != true) return
+        if (frames > 1) status.text = "Серия $frames кадров, держите ровно…"
         shotZoom = zoom
         if (prefs.sound) sound.play(MediaActionSound.SHUTTER_CLICK)
         texture.alpha = 0.3f
