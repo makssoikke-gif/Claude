@@ -1,7 +1,8 @@
-"""Делает INT8/16-версии компактных моделей для NPU."""
+"""Делает INT8/16-версии моделей для NPU."""
 import io
 import os
 import sys
+import time
 import urllib.request
 import numpy as np
 import onnx
@@ -32,59 +33,63 @@ for f in ("0014.jpg", "00003.png", "OST_009.png", "ADE_val_00000114.jpg", "wolf_
 assert len(tiles) >= 24, "мало картинок для калибровки"
 
 class Reader(CalibrationDataReader):
-    def __init__(self, input_name):
-        self.data = iter([{input_name: t} for t in tiles])
+    def __init__(self, input_name, samples):
+        self.data = iter([{input_name: t} for t in samples])
     def get_next(self):
         return next(self.data, None)
 
-def run(path, x):
-    s = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
-    return s.run(None, {s.get_inputs()[0].name: x})[0]
-
-def psnr(a_path, b_path):
-    mse = np.mean([(run(a_path, t).clip(0, 1) - run(b_path, t).clip(0, 1)) ** 2 for t in tiles[::6]])
+def psnr(a_path, b_path, step=6):
+    a = ort.InferenceSession(a_path, providers=["CPUExecutionProvider"])
+    b = ort.InferenceSession(b_path, providers=["CPUExecutionProvider"])
+    def out(s, t):
+        return s.run(None, {s.get_inputs()[0].name: t})[0].clip(0, 1)
+    mse = np.mean([(out(a, t) - out(b, t)) ** 2 for t in tiles[::step]])
     return 10 * np.log10(1 / max(mse, 1e-12))
 
 # (активации, веса, по каналам)
-CONFIGS = [(QuantType.QUInt16, QuantType.QUInt8, False)]
+CONFIGS = [(QuantType.QUInt16, QuantType.QUInt8, False),
+           # запасной вариант, если первый не дотянул до порога
+           (QuantType.QUInt16, QuantType.QUInt8, True)]
 
-for name in names + ["animevideov3"]:
+names += ["animevideov3", "clearreality", "nomosweb", "x2plus", "anime6b", "x4plus", "x4net", "bsrgan"]
+
+for name in names:
     src, out, trial = f"{d}/{name}.onnx", f"{d}/{name}-npu.onnx", f"models/{name}-trial.onnx"
+    if not os.path.exists(src):
+        continue
+    started = time.time()
+    # тяжёлые модели считаются секундами на плитку, им хватит меньшей выборки
+    heavy = os.path.getsize(src) > 8_000_000
+    samples, step = (tiles[::3], 12) if heavy else (tiles, 6)
     prep = f"models/{name}-prep.onnx"
     best = 0.0
     try:
         if not qnn_preprocess_model(src, prep):
             prep = src
-        print(f"PREP {name}: {psnr(src, prep):.1f} дБ", flush=True)
+        print(f"PREP {name}: {psnr(src, prep, step):.1f} дБ", flush=True)
     except Exception as e:
         print(f"PREP {name} не удался: {e}", flush=True)
         prep = src
     input_name = onnx.load(prep).graph.input[0].name
     for activation, weight, per_channel in CONFIGS:
+        if best >= 30:
+            break
         label = f"a={activation.name} w={weight.name} per_channel={per_channel}"
         try:
-            quantize(prep, trial, get_qnn_qdq_config(prep, Reader(input_name), activation_type=activation,
-                     weight_type=weight, per_channel=per_channel))
-            score = psnr(src, trial)
+            config = get_qnn_qdq_config(prep, Reader(input_name, samples), activation_type=activation,
+                                        weight_type=weight, per_channel=per_channel)
+            # диапазоны считаем после каждой плитки, иначе большим моделям не хватит памяти
+            config.extra_options["CalibMaxIntermediateOutputs"] = 1
+            quantize(prep, trial, config)
+            score = psnr(src, trial, step)
             print(f"QUANT {name} [{label}]: {score:.1f} дБ", flush=True)
             if score > best:
                 best = score
                 os.replace(trial, out)
         except Exception as e:
             print(f"QUANT {name} [{label}] не удалось: {type(e).__name__}: {str(e)[:200]}", flush=True)
+    print(f"TIME {name}: {time.time() - started:.0f} с", flush=True)
     # плохую копию не кладём в APK: лучше FP16 или CPU
     if best < 30 and os.path.exists(out):
         os.remove(out)
         print(f"::warning::{name}: лучший результат {best:.1f} дБ, версия для NPU не включена", flush=True)
-
-# диагностика: какая операция портит сжатую модель
-path = f"{d}/animevideov3.onnx"
-types = sorted({n.op_type for n in onnx.load(path).graph.node} - {"Constant"})
-for skipped in types:
-    try:
-        config = get_qnn_qdq_config(path, Reader(onnx.load(path).graph.input[0].name), activation_type=QuantType.QUInt16,
-                                    weight_type=QuantType.QUInt8, op_types_to_quantize=[t for t in types if t != skipped])
-        quantize(path, "models/diag.onnx", config)
-        print(f"DIAG без {skipped}: {psnr(path, 'models/diag.onnx'):.1f} дБ", flush=True)
-    except Exception as e:
-        print(f"DIAG без {skipped}: {type(e).__name__}: {str(e)[:200]}", flush=True)

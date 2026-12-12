@@ -17,7 +17,20 @@ MODELS = {
     "bsrgan": f"{KAIR}/BSRGAN.pth",
     "scunet": f"{KAIR}/scunet_color_real_psnr.pth",
     "swinir_s": "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/002_lightweightSR_DIV2K_s64w8_SwinIR-S_x4.pth",
+    # фото-модели полегче: быстрее x4plus, но без "пластика" General v3
+    "clearreality": "https://huggingface.co/Kim2091/ClearRealityV1/resolve/main/4x-ClearRealityV1.pth",
+    "nomosweb": "https://github.com/Phhofm/models/releases/download/4xNomosWebPhoto_RealPLKSR/4xNomosWebPhoto_RealPLKSR.pth",
 }
+
+
+def unshuffle(x, r):
+    """pixel_unshuffle свёрткой с шагом r: NPU не умеет перестановки шестимерных тензоров."""
+    c = x.shape[1]
+    kernel = torch.eye(r * r, dtype=x.dtype).reshape(r * r, 1, r, r).repeat(c, 1, 1, 1)
+    return torch.nn.functional.conv2d(x, kernel, stride=r, groups=c)
+
+
+native_unshuffle = (torch.pixel_unshuffle, torch.nn.functional.pixel_unshuffle)
 out_dir = sys.argv[1]
 failed = []
 for name, url in MODELS.items():
@@ -28,9 +41,12 @@ for name, url in MODELS.items():
         x = torch.from_numpy(np.random.default_rng(0).random((1, 3, 128, 128), dtype=np.float32))
         with torch.no_grad():
             expected = model(x).numpy()
+            # в ONNX пишем с заменой, а сверяем с исходным вычислением выше
+            torch.pixel_unshuffle = torch.nn.functional.pixel_unshuffle = unshuffle
             target = f"{out_dir}/{name}.onnx"
             torch.onnx.export(model, x, target, opset_version=17, input_names=["input"],
                               output_names=["output"], dynamo=False)
+            torch.pixel_unshuffle, torch.nn.functional.pixel_unshuffle = native_unshuffle
         got = ort.InferenceSession(target, providers=["CPUExecutionProvider"]).run(None, {"input": x.numpy()})[0]
         diff = float(np.abs(got - expected).mean())
         assert got.shape == expected.shape and diff < 0.005, f"расхождение {diff}"

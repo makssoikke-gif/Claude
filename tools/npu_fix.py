@@ -7,14 +7,19 @@ from onnx import helper, shape_inference
 from onnxruntime.tools.onnx_model_utils import fix_output_shapes, make_input_shape_fixed
 
 d = sys.argv[1]
-names = [f"general-dn{p}" for p in (0, 25, 50, 75, 100)] + ["animevideov3"]
+import os
+
+required = [f"general-dn{p}" for p in (0, 25, 50, 75, 100)] + ["animevideov3"]
+optional = ["clearreality", "nomosweb", "x2plus", "anime6b", "x4plus", "x4net", "bsrgan"]
 
 def run(model, x):
     s = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
     return s.run(None, {s.get_inputs()[0].name: x})[0]
 
 x = np.random.default_rng(0).random((1, 3, 128, 128), dtype=np.float32)
-for name in names:
+
+
+def fix(name):
     path = f"{d}/{name}.onnx"
     model = onnx.load(path)
     make_input_shape_fixed(model.graph, model.graph.input[0].name, [1, 3, 128, 128])
@@ -46,6 +51,19 @@ for name in names:
         model.graph.initializer.remove(t)
     onnx.checker.check_model(model)
     diff = float(np.abs(run(model, x) - expected).max())
-    assert replaced >= 1 and diff < 1e-4, (name, replaced, diff)
+    assert diff < 1e-4, (name, replaced, diff)
     onnx.save(model, path)
-    print(f"NPUFIX {name}: заменено Resize: {replaced}, расхождение {diff:.6f}", flush=True)
+    ops = sorted({n.op_type for n in model.graph.node})
+    print(f"NPUFIX {name}: заменено Resize: {replaced}, расхождение {diff:.6f}, операции {ops}", flush=True)
+
+
+for name in required + optional:
+    if name in optional and not os.path.exists(f"{d}/{name}.onnx"):
+        continue
+    try:
+        fix(name)
+    except Exception as e:
+        if name in required:
+            raise
+        # модель остаётся как есть: для CPU и GPU она годится
+        print(f"::warning::{name}: не подготовлена для NPU: {type(e).__name__}: {str(e)[:300]}", flush=True)

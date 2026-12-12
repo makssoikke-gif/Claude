@@ -21,7 +21,9 @@ class SettingsActivity : Activity() {
         title("Модель AI")
         val files = assets.list("")!!.toSet()
         val models = MODELS.filter { (id, _) -> (if (id == "general") "general-dn50" else id) + ".onnx" in files }
-        choice(models.map { it.second }, models.indexOfFirst { it.first == p.model }.coerceAtLeast(0)) { p.model = models[it].first }
+        // пометка: у модели есть сжатая версия для NPU
+        choice(models.map { (id, name) -> if (files.any { it == "$id-npu.onnx" || (id == "general" && it == "general-dn50-npu.onnx") }) "$name · NPU" else name },
+            models.indexOfFirst { it.first == p.model }.coerceAtLeast(0)) { p.model = models[it].first }
         title("Шумодав (только General v3)")
         choice(listOf("0", "0.25", "0.5", "0.75", "1"), p.denoise / 25) { p.denoise = it * 25 }
         title("Максимальный вход модели (меньше, если реальных пикселей меньше)")

@@ -22,6 +22,10 @@ class Prefs(context: Context) {
     /** Ставится на время пробы GPU/NPU: если приложение упало, при следующем запуске это видно. */
     var probing: Int get() = p.getInt("probing", CPU); set(v) { p.edit().putInt("probing", v).commit() }
 
+    /** Номер варианта GPU/NPU, прошедшего сверку с CPU; -1 если ещё не сверяли. */
+    fun verified(id: String) = p.getInt("ok/$id", -1)
+    fun setVerified(id: String, variant: Int) = p.edit().putInt("ok/$id", variant).apply()
+
     /** AI работает только при зуме строго больше этого; 0 значит всегда. */
     var aiFrom: Int get() = p.getInt("aiFrom", 6); set(v) = p.edit().putInt("aiFrom", v).apply()
 
@@ -44,10 +48,12 @@ class Prefs(context: Context) {
 /** Модели в порядке показа; в настройках видны те, что попали в APK. */
 val MODELS = listOf(
     "general" to "General v3: быстрая, универсальная",
+    "clearreality" to "ClearReality: фото, естественнее General, быстрая",
+    "nomosweb" to "NomosWebPhoto: фотореализм, средняя по скорости",
     "animevideov3" to "AnimeVideo v3: самая быстрая, рисунки и видеокадры",
     "swinir_s" to "SwinIR-S: для чистых фото, без дорисовки, медленная",
     "anime6b" to "Anime 6B: аниме и иллюстрации",
-    "x2plus" to "x2plus: увеличение в 2 раза, тяжёлая",
+    "x2plus" to "x2plus: фотореализм, увеличение в 2 раза, тяжёлая",
     "x4plus" to "x4plus: дорисовывает текстуры, очень тяжёлая",
     "x4net" to "RealESRNet x4: мягче и без выдуманных текстур, очень тяжёлая",
     "bsrgan" to "BSRGAN: для сильно испорченных фото, очень тяжёлая",

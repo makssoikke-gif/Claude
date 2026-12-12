@@ -112,27 +112,49 @@ class Upscaler(private val context: Context) {
         note = null
         var chosen: OrtSession? = null
         if (engine != CPU) {
-            val reference = create(model, CPU, threads).use { infer(it, probe) }
-            prefs.probing = engine
-            for ((name, extra) in attempts(model, engine)) {
+            val variants = attempts(model, engine)
+            // вариант, уже сверенный с CPU в этой версии: у тяжёлых моделей эталон считается долго
+            val id = "${context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode}/$model/$engine"
+            val known = variants.getOrNull(prefs.verified(id))
+            fun label(name: String) = ENGINES[engine] + if (name != model) " (INT8/16)" else " (FP16)"
+            if (known != null) {
+                prefs.probing = engine
                 var s: OrtSession? = null
                 try {
-                    s = create(name, engine, threads, extra.second)
-                    val diff = difference(reference, infer(s, probe))
-                    if (diff < 0.04f) {
-                        chosen = s
-                        used = ENGINES[engine] + if (name != model) " (INT8/16)" else " (FP16)"
-                        note = null
-                        break
-                    }
-                    note = "${ENGINES[engine]}: результат расходится с CPU на ${"%.3f".format(diff)}"
-                    s.close()
+                    s = create(known.first, engine, threads, known.second.second)
+                    infer(s, probe)
+                    chosen = s
+                    used = label(known.first)
                 } catch (e: Throwable) {
                     s?.close()
-                    note = "${ENGINES[engine]}: ${e.message?.take(300)}"
                 }
+                prefs.probing = CPU
             }
-            prefs.probing = CPU
+            if (chosen == null) {
+                val reference = create(model, CPU, threads).use { infer(it, probe) }
+                prefs.probing = engine
+                for ((index, variant) in variants.withIndex()) {
+                    val (name, extra) = variant
+                    var s: OrtSession? = null
+                    try {
+                        s = create(name, engine, threads, extra.second)
+                        val diff = difference(reference, infer(s, probe))
+                        if (diff < 0.04f) {
+                            chosen = s
+                            used = label(name)
+                            note = null
+                            prefs.setVerified(id, index)
+                            break
+                        }
+                        note = "${ENGINES[engine]}: результат расходится с CPU на ${"%.3f".format(diff)}"
+                        s.close()
+                    } catch (e: Throwable) {
+                        s?.close()
+                        note = "${ENGINES[engine]}: ${e.message?.take(300)}"
+                    }
+                }
+                prefs.probing = CPU
+            }
         }
         val result = chosen ?: create(model, CPU, threads).also { used = "CPU ×$threads" }
         session = result
