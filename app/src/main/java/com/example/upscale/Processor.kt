@@ -8,6 +8,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.provider.MediaStore
 import java.io.ByteArrayInputStream
 import java.io.OutputStream
@@ -20,7 +21,13 @@ import java.util.concurrent.Executors
 @SuppressLint("StaticFieldLeak") // только applicationContext
 object Processor {
     private val io = Executors.newSingleThreadExecutor()
-    private val ai = Executors.newSingleThreadExecutor()
+    // приоритет чуть ниже обычного, чтобы оболочка не подтормаживала
+    private val ai = Executors.newSingleThreadExecutor { task ->
+        Thread {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 2)
+            task.run()
+        }
+    }
     private val main = Handler(Looper.getMainLooper())
     private var upscaler: Upscaler? = null
 
@@ -32,7 +39,23 @@ object Processor {
         private set
     var error: String? = null
         private set
+    var info: String? = null
+        private set
     var listener: (() -> Unit)? = null
+
+    private fun engine(app: Context) = upscaler ?: Upscaler(app).also { upscaler = it }
+
+    fun benchmark(context: Context, report: (String) -> Unit) {
+        val app = context.applicationContext
+        ai.execute {
+            try {
+                engine(app).benchmark(Prefs(app).modelFile) { line -> main.post { report(line) } }
+            } catch (e: Throwable) {
+                main.post { report("Ошибка замера: ${e.message}") }
+            }
+            main.post { report("Замер окончен.") }
+        }
+    }
 
     private fun update(block: () -> Unit) {
         main.post { block(); listener?.invoke() }
@@ -64,10 +87,13 @@ object Processor {
             ai.execute {
                 try {
                     val input = decode(jpeg, crop, side)
-                    val u = upscaler ?: Upscaler(app).also { upscaler = it }
+                    val u = engine(app)
+                    val start = System.currentTimeMillis()
                     val result = look.apply(u.run(input, model) { p -> update { percent = p } })
                     val uri = save(app, "${name}_AI.jpg") { result.compress(Bitmap.CompressFormat.JPEG, 95, it) }
                     result.recycle()
+                    val seconds = "%.1f".format((System.currentTimeMillis() - start) / 1000f)
+                    update { info = "Готово за $seconds с · ${u.used}" + (u.note?.let { "\n$it" } ?: "") }
                     val saved = original
                     if (!keepOriginal && saved != null) app.contentResolver.delete(saved, null, null)
                     update { last = uri }

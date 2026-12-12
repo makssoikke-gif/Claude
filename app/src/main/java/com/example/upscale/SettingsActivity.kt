@@ -26,6 +26,25 @@ class SettingsActivity : Activity() {
         val sides = listOf(256, 512, 1024, 1536)
         choice(sides.map { "$it px" }, sides.indexOf(p.side).coerceAtLeast(0)) { p.side = sides[it] }
 
+        title("Чем считать")
+        choice(listOf("CPU (надёжно)", "GPU (экспериментально)", "NPU (экспериментально)"), p.engine) { p.engine = it }
+        title("Потоки CPU")
+        val threads = listOf(2, 4, 6, 7, 8)
+        choice(threads.map { "$it" }, threads.indexOf(p.threads).coerceAtLeast(0)) { p.threads = threads[it] }
+        val report = TextView(this).apply { setTextColor(Color.WHITE); setTextIsSelectable(true) }
+        root.addView(Button(this).apply {
+            text = "Замерить скорость CPU / GPU / NPU"
+            setOnClickListener { button ->
+                button.isEnabled = false
+                report.text = "Идёт замер, для тяжёлых моделей это долго…\n"
+                Processor.benchmark(this@SettingsActivity) { line ->
+                    report.append(line + "\n")
+                    if (line == "Замер окончен.") button.isEnabled = true
+                }
+            }
+        })
+        root.addView(report)
+
         toggle("Сохранять и оригинал", p.keepOriginal) { p.keepOriginal = it }
         toggle("Полное разрешение сенсора, если доступно", p.fullRes) { p.fullRes = it }
         toggle("Сетка", p.grid) { p.grid = it }

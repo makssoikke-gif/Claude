@@ -80,6 +80,13 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         prefs = Prefs(this)
+        // прошлая проба GPU/NPU уронила приложение: возвращаемся на CPU
+        val crashed = prefs.probing
+        if (crashed != CPU && Processor.pending == 0) {
+            prefs.engine = CPU
+            prefs.probing = CPU
+            Toast.makeText(this, "${ENGINES[crashed]} уронил приложение, включён CPU", Toast.LENGTH_LONG).show()
+        }
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -111,7 +118,7 @@ class MainActivity : Activity() {
         frame.addView(texture)
         frame.addView(overlay)
         middle.addView(frame, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
-        status = label("", 13f).apply { setShadowLayer(6f, 0f, 0f, Color.BLACK) }
+        status = label("", 13f).apply { setShadowLayer(6f, 0f, 0f, Color.BLACK); maxLines = 5 }
         middle.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         wheel = ZoomWheel(this) { applyZoom(it) }
         middle.addView(wheel, FrameLayout.LayoutParams(-1, px(130), Gravity.BOTTOM))
@@ -297,7 +304,7 @@ class MainActivity : Activity() {
             error != null -> error
             Processor.pending > 0 -> "AI обработка ${Processor.percent}%" +
                 if (Processor.pending > 1) " · в очереди ${Processor.pending}" else ""
-            else -> sensorLabel
+            else -> Processor.info ?: sensorLabel
         }
         val uri = Processor.last ?: return
         if (uri.toString() == shownThumb) return

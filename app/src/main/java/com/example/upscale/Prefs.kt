@@ -15,6 +15,11 @@ class Prefs(context: Context) {
     var flash: Int get() = p.getInt("flash", 0); set(v) = p.edit().putInt("flash", v).apply()
     var timer: Int get() = p.getInt("timer", 0); set(v) = p.edit().putInt("timer", v).apply()
 
+    var engine: Int get() = p.getInt("engine", CPU); set(v) = p.edit().putInt("engine", v).apply()
+    var threads: Int get() = p.getInt("threads", 4); set(v) = p.edit().putInt("threads", v).apply()
+    /** Ставится на время пробы GPU/NPU: если приложение упало, при следующем запуске это видно. */
+    var probing: Int get() = p.getInt("probing", CPU); set(v) { p.edit().putInt("probing", v).commit() }
+
     /** 0 выкл, 1 авто, 2 вручную */
     var colorMode: Int get() = p.getInt("colorMode", 0); set(v) = p.edit().putInt("colorMode", v).apply()
     fun color(key: String) = p.getInt("color_$key", 0)

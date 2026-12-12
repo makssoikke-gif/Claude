@@ -9,8 +9,8 @@ android {
         applicationId = "com.example.upscale"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 4
+        versionName = "4.0"
         ndk { abiFilters += "arm64-v8a" }
     }
     compileOptions {
@@ -19,7 +19,9 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     androidResources { noCompress += "onnx" }
+    // библиотеки Hexagon должны лежать на диске распакованными
+    packaging { jniLibs { useLegacyPackaging = true } }
 }
 dependencies {
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.22.0")
 }

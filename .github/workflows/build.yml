@@ -28,6 +28,7 @@ jobs:
           done
           python tools/blend.py models/realesr-general-x4v3.onnx models/realesr-general-wdn-x4v3.onnx app/src/main/assets
           python tools/export.py app/src/main/assets
+          python tools/quantize.py app/src/main/assets
           ls -lh app/src/main/assets
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
