@@ -1,246 +1,320 @@
 package com.example.upscale
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.*
-import android.media.ExifInterface
-import android.net.Uri
+import android.graphics.Color
+import android.graphics.SurfaceTexture
+import android.graphics.drawable.GradientDrawable
+import android.media.MediaActionSound
 import android.os.Bundle
-import android.provider.MediaStore
-import android.view.TextureView
-import android.view.View
-import android.view.WindowManager
+import android.util.Size
+import android.view.*
 import android.widget.*
-import java.io.ByteArrayInputStream
-import kotlin.concurrent.thread
-
-private class Model(val title: String, val file: String, val weak: String? = null)
+import kotlin.math.abs
 
 class MainActivity : Activity() {
-    private val models = listOf(
-        Model("Быстрая (general v3) + шумодав", "realesr-general-x4v3.onnx", "realesr-general-wdn-x4v3.onnx"),
-        Model("Качественная (x4plus), очень медленно", "RealESRGAN_x4plus.onnx"),
-        Model("Аниме и рисунки (anime 6B)", "RealESRGAN_x4plus_anime_6B.onnx"),
-    )
-    private val sides = listOf(256, 512, 1024)
-
+    private lateinit var prefs: Prefs
     private lateinit var texture: TextureView
-    private lateinit var image: ImageView
+    private lateinit var overlay: Overlay
+    private lateinit var wheel: ZoomWheel
     private lateinit var status: TextView
-    private lateinit var modelBox: Spinner
-    private lateinit var sideBox: Spinner
-    private lateinit var denoise: SeekBar
-    private lateinit var zoom: SeekBar
-    private lateinit var shootButton: Button
-    private lateinit var runButton: Button
+    private lateinit var flashButton: TextView
+    private lateinit var timerButton: TextView
+    private lateinit var thumb: ImageView
+    private lateinit var aiMode: TextView
+    private lateinit var photoMode: TextView
+    private val rotating = mutableListOf<View>()
+    private val sound = MediaActionSound()
+
     private var camera: Camera? = null
-    private var source: Bitmap? = null   // кроп, уменьшенный до нужного размера
-    private var photo: ByteArray? = null // исходный JPEG для повторного кропа
-    private var result: Bitmap? = null
+    private var front = false
+    private var ai = true
+    private var rotation = 0
+    private var sensorLabel = ""
+    private var counting = false
+    private var resumed = false
+    private var shownThumb: String? = null
 
-    private val zoomValue get() = 1 + zoom.progress / 10f
+    private val orientation by lazy {
+        object : OrientationEventListener(this) {
+            override fun onOrientationChanged(angle: Int) {
+                if (angle == ORIENTATION_UNKNOWN) return
+                val next = ((angle + 45) / 90 * 90) % 360
+                if (next == rotation) return
+                rotation = next
+                val target = when (next) { 90 -> -90f; 270 -> 90f; else -> next.toFloat() }
+                rotating.forEach { it.animate().rotation(target).setDuration(200).start() }
+            }
+        }
+    }
 
+    private fun px(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun label(text: String, size: Float = 14f, action: (() -> Unit)? = null) = TextView(this).apply {
+        this.text = text
+        textSize = size
+        setTextColor(Color.WHITE)
+        gravity = Gravity.CENTER
+        setPadding(px(12), px(8), px(12), px(8))
+        if (action != null) setOnClickListener { action() }
+    }
+
+    private fun circle(color: Int) = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }
+
+    @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 24, 24, 24) }
-        val width = resources.displayMetrics.widthPixels - 48
-        val frame = FrameLayout(this)
-        texture = TextureView(this)
-        image = ImageView(this).apply { visibility = View.GONE }
-        frame.addView(texture)
-        frame.addView(image)
-        root.addView(frame, LinearLayout.LayoutParams(width, width * 4 / 3))
-        status = text(root, "")
-        val zoomLabel = text(root, "Кроп 1.0×")
-        zoom = SeekBar(this).apply { max = 290 }
-        root.addView(zoom)
-        shootButton = button(root, "Камера") { onShoot() }
-        button(root, "Выбрать из галереи") {
+        prefs = Prefs(this)
+        window.statusBarColor = Color.BLACK
+        window.navigationBarColor = Color.BLACK
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+            fitsSystemWindows = true
+        }
+
+        // верхняя панель
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        flashButton = label("", 15f) { prefs.flash = (prefs.flash + 1) % 3; showToggles(); camera?.setFlash(prefs.flash) }
+        timerButton = label("", 15f) { prefs.timer = when (prefs.timer) { 0 -> 3; 3 -> 10; else -> 0 }; showToggles() }
+        val import = label("Из галереи", 15f) {
             startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), 1)
         }
-        text(root, "Модель")
-        modelBox = spinner(root, models.map { it.title })
-        text(root, "Вход модели, длинная сторона (выход ×4)")
-        sideBox = spinner(root, sides.map { "$it px" }).apply { setSelection(1) }
-        text(root, "Шумоподавление (только быстрая модель)")
-        denoise = SeekBar(this).apply { max = 4; progress = 4 }
-        root.addView(denoise)
-        runButton = button(root, "Улучшить") { onRun() }
-        button(root, "Сохранить результат") { onSave() }
-        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(root) })
+        val settings = label("⚙", 22f) { startActivity(Intent(this, SettingsActivity::class.java)) }
+        for (v in listOf(flashButton, timerButton, import, settings)) {
+            top.addView(v, LinearLayout.LayoutParams(0, px(52), 1f))
+        }
+        root.addView(top)
 
-        zoom.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) {
-                zoomLabel.text = "Кроп %.1f×".format(zoomValue)
-                texture.scaleX = zoomValue
-                texture.scaleY = zoomValue
+        // видоискатель с колесом зума поверх
+        val middle = FrameLayout(this)
+        val frame = AspectFrame(this)
+        texture = TextureView(this)
+        overlay = Overlay(this)
+        frame.addView(texture)
+        frame.addView(overlay)
+        middle.addView(frame, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        status = label("", 13f).apply { setShadowLayer(6f, 0f, 0f, Color.BLACK) }
+        middle.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        wheel = ZoomWheel(this) { applyZoom(it) }
+        middle.addView(wheel, FrameLayout.LayoutParams(-1, px(130), Gravity.BOTTOM))
+        root.addView(middle, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // режимы
+        val modes = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        photoMode = label("ФОТО") { ai = false; showToggles() }
+        aiMode = label("AI ФОТО") { ai = true; showToggles() }
+        modes.addView(photoMode)
+        modes.addView(aiMode)
+        root.addView(modes, LinearLayout.LayoutParams(-1, px(44)))
+
+        // нижняя панель
+        val bottom = FrameLayout(this)
+        thumb = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = circle(0xFF222222.toInt())
+            clipToOutline = true
+            contentDescription = "Последнее фото"
+            setOnClickListener { openLast() }
+        }
+        val shutter = Shutter(this).apply { contentDescription = "Снять"; setOnClickListener { onShutter() } }
+        val flip = label("⟲", 28f) { front = !front; wheel.set(1f); restart() }.apply {
+            background = circle(0xFF222222.toInt())
+            contentDescription = "Сменить камеру"
+        }
+        bottom.addView(thumb, FrameLayout.LayoutParams(px(56), px(56), Gravity.CENTER_VERTICAL or Gravity.START).apply { marginStart = px(36) })
+        bottom.addView(shutter, FrameLayout.LayoutParams(px(80), px(80), Gravity.CENTER))
+        bottom.addView(flip, FrameLayout.LayoutParams(px(56), px(56), Gravity.CENTER_VERTICAL or Gravity.END).apply { marginEnd = px(36) })
+        root.addView(bottom, LinearLayout.LayoutParams(-1, px(120)))
+        setContentView(root)
+        rotating.addAll(listOf(flashButton, timerButton, settings, thumb, flip))
+
+        // касание: фокус, щипок: зум
+        val pinch = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(d: ScaleGestureDetector): Boolean {
+                wheel.set(wheel.zoom * d.scaleFactor)
+                return true
             }
-            override fun onStartTrackingTouch(s: SeekBar) {}
-            override fun onStopTrackingTouch(s: SeekBar) { if (photo != null) crop() }
         })
-    }
-
-    private fun text(parent: LinearLayout, value: String) =
-        TextView(this).apply { text = value; setPadding(0, 16, 0, 0) }.also { parent.addView(it) }
-
-    private fun button(parent: LinearLayout, title: String, action: () -> Unit) =
-        Button(this).apply { text = title; setOnClickListener { action() } }.also { parent.addView(it) }
-
-    private fun spinner(parent: LinearLayout, items: List<String>) = Spinner(this).apply {
-        adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, items)
-    }.also { parent.addView(it) }
-
-    private fun onShoot() {
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.CAMERA), 2)
-            return
-        }
-        if (camera != null) {
-            status.text = "Снимаю, держите телефон ровно…"
-            camera?.shoot()
-        } else startCamera()
-    }
-
-    private fun startCamera() {
-        photo = null
-        source = null
-        image.visibility = View.GONE
-        texture.visibility = View.VISIBLE
-        shootButton.text = "Сделать снимок"
-        // TextureView появляется не сразу после смены visibility
-        texture.post {
-            val surface = texture.surfaceTexture
-            if (surface == null) { status.text = "Нажмите ещё раз"; shootButton.text = "Камера"; return@post }
-            camera?.close()
-            try {
-                camera = Camera(this, surface,
-                    { msg -> runOnUiThread { status.text = msg } },
-                    { bytes -> runOnUiThread { photo = bytes; stopCamera(); crop() } }
-                ).also { it.open() }
-            } catch (e: Exception) {
-                status.text = "Камера: ${e.message}"
+        var pinched = false
+        frame.setOnTouchListener { _, e ->
+            pinch.onTouchEvent(e)
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) pinched = false
+            if (e.pointerCount > 1) pinched = true
+            if (e.actionMasked == MotionEvent.ACTION_UP && !pinched) {
+                overlay.showFocus(e.x, e.y)
+                val k = digitalZoom()
+                camera?.focus(0.5f + (e.x / frame.width - 0.5f) / k, 0.5f + (e.y / frame.height - 0.5f) / k)
             }
+            true
+        }
+
+        texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) = restart()
+            override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) {}
+            override fun onSurfaceTextureDestroyed(s: SurfaceTexture): Boolean { stop(); return true }
+            override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
         }
     }
 
-    private fun stopCamera() {
+    /** Часть зума, которую камера не умеет сама: растягиваем превью. */
+    private fun digitalZoom(): Float {
+        val max = camera?.maxHardwareZoom ?: 1f
+        return (wheel.zoom / max).coerceAtLeast(1f)
+    }
+
+    private fun applyZoom(value: Float) {
+        camera?.setZoom(value)
+        texture.scaleX = digitalZoom()
+        texture.scaleY = digitalZoom()
+    }
+
+    private fun showToggles() {
+        flashButton.text = listOf("⚡ выкл", "⚡ авто", "⚡ вкл")[prefs.flash]
+        flashButton.setTextColor(if (prefs.flash == 0) Color.WHITE else ACCENT)
+        timerButton.text = if (prefs.timer == 0) "⏱ выкл" else "⏱ ${prefs.timer}с"
+        timerButton.setTextColor(if (prefs.timer == 0) Color.WHITE else ACCENT)
+        aiMode.setTextColor(if (ai) ACCENT else Color.WHITE)
+        photoMode.setTextColor(if (ai) Color.WHITE else ACCENT)
+        overlay.grid = prefs.grid
+    }
+
+    private fun showProgress() {
+        val error = Processor.error
+        status.text = when {
+            error != null -> error
+            Processor.pending > 0 -> "AI обработка ${Processor.percent}%" +
+                if (Processor.pending > 1) " · в очереди ${Processor.pending}" else ""
+            else -> sensorLabel
+        }
+        val uri = Processor.last ?: return
+        if (uri.toString() == shownThumb) return
+        shownThumb = uri.toString()
+        try {
+            thumb.setImageBitmap(contentResolver.loadThumbnail(uri, Size(256, 256), null))
+        } catch (e: Exception) {
+            thumb.setImageDrawable(null)
+        }
+    }
+
+    private fun openLast() {
+        val uri = Processor.last ?: return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/jpeg")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (e: Exception) {
+            status.text = "Нет приложения для просмотра"
+        }
+    }
+
+    private fun restart() {
+        stop()
+        if (!resumed || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
+        val surface = texture.surfaceTexture ?: return
+        try {
+            camera = Camera(this, front, prefs.fullRes, surface,
+                onReady = { label ->
+                    sensorLabel = label
+                    wheel.minZoom = camera?.minZoom ?: 1f
+                    camera?.setFlash(prefs.flash)
+                    applyZoom(wheel.zoom)
+                    showProgress()
+                },
+                onPhoto = { bytes, crop ->
+                    if (ai) Processor.add(this, bytes, crop, prefs.keepOriginal) else savePlain(bytes, crop)
+                },
+                onError = { status.text = it })
+        } catch (e: Exception) {
+            status.text = "Камера: ${e.message}"
+        }
+    }
+
+    private fun savePlain(bytes: ByteArray, crop: Float) = Processor.savePlain(this, bytes, crop)
+
+    private fun stop() {
         camera?.close()
         camera = null
-        shootButton.text = "Камера"
-        texture.visibility = View.INVISIBLE
+    }
+
+    private fun onShutter() {
+        if (counting) return
+        if (Processor.pending >= 5) { status.text = "Подождите, очередь обработки заполнена"; return }
+        var left = prefs.timer
+        if (left == 0) { shoot(); return }
+        counting = true
+        val tick = object : Runnable {
+            override fun run() {
+                if (!counting) return
+                overlay.countdown = left
+                if (left-- == 0) { counting = false; shoot() } else overlay.postDelayed(this, 1000)
+            }
+        }
+        tick.run()
+    }
+
+    private fun shoot() {
+        if (camera?.shoot(wheel.zoom, rotation) != true) return
+        if (prefs.sound) sound.play(MediaActionSound.SHUTTER_CLICK)
+        texture.alpha = 0.3f
+        texture.animate().alpha(1f).setDuration(200).start()
+    }
+
+    override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.repeatCount == 0) onShutter()
+            return true
+        }
+        return super.onKeyDown(code, event)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        orientation.enable()
+        showToggles()
+        Processor.listener = { showProgress() }
+        shownThumb = null
+        showProgress()
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 2)
+        } else if (texture.isAvailable) restart()
+    }
+
+    override fun onPause() {
+        resumed = false
+        counting = false
+        overlay.countdown = 0
+        orientation.disable()
+        Processor.listener = null
+        stop()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        sound.release()
+        super.onDestroy()
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
-        if (code == 2 && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) startCamera()
+        if (results.firstOrNull() != PackageManager.PERMISSION_GRANTED) status.text = "Нужно разрешение на камеру"
+        else if (texture.isAvailable) restart()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(request: Int, code: Int, data: Intent?) {
-        val uri: Uri = data?.data ?: return
+        val uri = data?.data ?: return
         if (request != 1 || code != RESULT_OK) return
-        stopCamera()
         try {
-            photo = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-            zoom.progress = 0
-            crop()
+            val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+            // выбранный файл уже есть в галерее, поэтому копию оригинала не оставляем
+            Processor.add(this, bytes, 1f, false)
         } catch (e: Throwable) {
             status.text = "Не удалось открыть: ${e.message}"
         }
-    }
-
-    /** Вырезает центр из JPEG без декодирования всего кадра и учитывает поворот. */
-    private fun crop() {
-        val bytes = photo ?: return
-        val z = zoomValue
-        val side = sides[sideBox.selectedItemPosition]
-        try {
-            @Suppress("DEPRECATION")
-            val decoder = BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)!!
-            val w = (decoder.width / z).toInt().coerceAtLeast(1)
-            val h = (decoder.height / z).toInt().coerceAtLeast(1)
-            val left = (decoder.width - w) / 2
-            val top = (decoder.height - h) / 2
-            val opts = BitmapFactory.Options()
-            var sample = 1
-            while (maxOf(w, h) / (sample * 2) >= side) sample *= 2
-            opts.inSampleSize = sample
-            val region = decoder.decodeRegion(Rect(left, top, left + w, top + h), opts)
-            val full = "${decoder.width}×${decoder.height}"
-            decoder.recycle()
-            val k = minOf(1f, side.toFloat() / maxOf(region.width, region.height))
-            val degrees = when (ExifInterface(ByteArrayInputStream(bytes))
-                .getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
-                3 -> 180f
-                6 -> 90f
-                8 -> 270f
-                else -> 0f
-            }
-            val m = Matrix().apply { postScale(k, k); postRotate(degrees) }
-            val cropped = Bitmap.createBitmap(region, 0, 0, region.width, region.height, m, true)
-            source = cropped
-            result = null
-            image.setImageBitmap(cropped)
-            image.visibility = View.VISIBLE
-            texture.visibility = View.INVISIBLE
-            status.text = "Исходник $full, кроп $w×$h, на вход ${cropped.width}×${cropped.height}"
-        } catch (e: Throwable) {
-            status.text = "Ошибка кропа: ${e.message}"
-        }
-    }
-
-    private fun onRun() {
-        if (photo == null) { status.text = "Сначала сделайте или выберите фото"; return }
-        crop() // применяет текущие кроп и размер
-        val src = source ?: return
-        val model = models[modelBox.selectedItemPosition]
-        val strength = denoise.progress / 4f
-        runButton.isEnabled = false
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        thread {
-            val start = System.currentTimeMillis()
-            try {
-                val out = Upscaler(applicationContext).run(src, model.file, model.weak, strength) { n, total ->
-                    runOnUiThread { status.text = "Плитка $n из $total" }
-                }
-                runOnUiThread {
-                    result = out
-                    image.setImageBitmap(out)
-                    image.visibility = View.VISIBLE
-                    texture.visibility = View.INVISIBLE
-                    status.text = "Готово за ${(System.currentTimeMillis() - start) / 1000} с: ${out.width}×${out.height}"
-                }
-            } catch (e: Throwable) {
-                runOnUiThread { status.text = "Ошибка: ${e.message}" }
-            } finally {
-                runOnUiThread {
-                    runButton.isEnabled = true
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
-            }
-        }
-    }
-
-    private fun onSave() {
-        val bitmap = result ?: run { status.text = "Пока нечего сохранять"; return }
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "upscale_${System.currentTimeMillis()}.png")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Upscale")
-        }
-        try {
-            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
-            contentResolver.openOutputStream(uri)!!.use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            status.text = "Сохранено в Pictures/Upscale"
-        } catch (e: Exception) {
-            status.text = "Не сохранилось: ${e.message}"
-        }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        if (camera != null) stopCamera()
     }
 }

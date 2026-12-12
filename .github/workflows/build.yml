@@ -12,14 +12,21 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - name: Download models
+      # один и тот же ключ между сборками, чтобы APK обновлялся без удаления
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+      - name: Prepare models
         run: |
-          mkdir -p app/src/main/assets
-          cd app/src/main/assets
+          pip install onnx numpy
+          mkdir -p app/src/main/assets models
           base=https://huggingface.co/thisismert/real-esrgan-onnx/resolve/main/onnx
           for m in realesr-general-x4v3 realesr-general-wdn-x4v3 RealESRGAN_x4plus RealESRGAN_x4plus_anime_6B; do
-            curl -fL --retry 3 -o $m.onnx $base/$m.onnx
+            curl -fL --retry 3 -o models/$m.onnx $base/$m.onnx
           done
+          python tools/blend.py models/realesr-general-x4v3.onnx models/realesr-general-wdn-x4v3.onnx app/src/main/assets
+          cp models/RealESRGAN_x4plus.onnx models/RealESRGAN_x4plus_anime_6B.onnx app/src/main/assets/
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:

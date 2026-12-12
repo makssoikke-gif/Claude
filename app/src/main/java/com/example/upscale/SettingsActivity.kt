@@ -1,0 +1,59 @@
+package com.example.upscale
+
+import android.app.Activity
+import android.graphics.Color
+import android.os.Bundle
+import android.view.View
+import android.widget.*
+
+class SettingsActivity : Activity() {
+    private lateinit var root: LinearLayout
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        val p = Prefs(this)
+        window.statusBarColor = Color.BLACK
+        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 24, 48, 48) }
+        title("Настройки", 26f)
+
+        title("Модель AI")
+        choice(listOf("General v3 (быстрая)", "x4plus (очень медленная)", "Anime 6B (рисунки)"), p.model) { p.model = it }
+        title("Шумодав (только General v3)")
+        choice(listOf("0", "0.25", "0.5", "0.75", "1"), p.denoise / 25) { p.denoise = it * 25 }
+        title("Вход модели, выход в 4 раза больше")
+        val sides = listOf(256, 512, 1024, 1536)
+        choice(sides.map { "$it px" }, sides.indexOf(p.side).coerceAtLeast(0)) { p.side = sides[it] }
+
+        toggle("Сохранять и оригинал", p.keepOriginal) { p.keepOriginal = it }
+        toggle("Полное разрешение сенсора, если доступно", p.fullRes) { p.fullRes = it }
+        toggle("Сетка", p.grid) { p.grid = it }
+        toggle("Звук затвора", p.sound) { p.sound = it }
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            fitsSystemWindows = true
+            addView(root)
+        })
+    }
+
+    private fun title(text: String, size: Float = 16f) {
+        root.addView(TextView(this).apply { this.text = text; textSize = size; setTextColor(ACCENT); setPadding(0, 40, 0, 8) })
+    }
+
+    private fun choice(items: List<String>, selected: Int, save: (Int) -> Unit) {
+        val group = RadioGroup(this)
+        items.forEachIndexed { i, item ->
+            group.addView(RadioButton(this).apply { id = View.generateViewId(); text = item; tag = i; isChecked = i == selected })
+        }
+        group.setOnCheckedChangeListener { g, id -> save(g.findViewById<View>(id).tag as Int) }
+        root.addView(group)
+    }
+
+    private fun toggle(text: String, value: Boolean, save: (Boolean) -> Unit) {
+        root.addView(Switch(this).apply {
+            this.text = text
+            isChecked = value
+            setPadding(0, 32, 0, 0)
+            setOnCheckedChangeListener { _, on -> save(on) }
+        })
+    }
+}
