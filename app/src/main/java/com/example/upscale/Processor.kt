@@ -162,6 +162,23 @@ object Processor {
         return Bitmap.createBitmap(region, 0, 0, region.width, region.height, m, true)
     }
 
+    /** Время съёмки из имени файла, если в EXIF его нет: чтобы галерея сортировала всё одинаково. */
+    private fun stamp(context: Context, uri: Uri, name: String) {
+        try {
+            context.contentResolver.openFileDescriptor(uri, "rw")?.use { file ->
+                val exif = ExifInterface(file.fileDescriptor)
+                if (exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) != null) return
+                val taken = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(name.substring(4, 19)) ?: return
+                val text = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(taken)
+                exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, text)
+                exif.setAttribute(ExifInterface.TAG_DATETIME, text)
+                exif.saveAttributes()
+            }
+        } catch (e: Exception) {
+            // без метки времени фото всё равно сохранено
+        }
+    }
+
     private fun save(context: Context, name: String, write: (OutputStream) -> Unit): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
@@ -173,6 +190,7 @@ object Processor {
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
         try {
             resolver.openOutputStream(uri)!!.use(write)
+            stamp(context, uri, name)
         } catch (e: Throwable) {
             resolver.delete(uri, null, null)
             throw e

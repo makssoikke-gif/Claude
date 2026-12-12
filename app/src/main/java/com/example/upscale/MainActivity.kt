@@ -319,11 +319,15 @@ class MainActivity : Activity() {
 
     private fun openLast() {
         val uri = Processor.last ?: return
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/jpeg")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        } catch (e: Exception) {
-            status.text = "Нет приложения для просмотра"
+        // REVIEW: галерея открывает снимок как из камеры, со всей лентой; VIEW запасной вариант
+        for (action in listOf("com.android.camera.action.REVIEW", Intent.ACTION_VIEW)) {
+            try {
+                startActivity(Intent(action).setDataAndType(uri, "image/jpeg")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                return
+            } catch (e: Exception) {
+                status.text = "Нет приложения для просмотра"
+            }
         }
     }
 
