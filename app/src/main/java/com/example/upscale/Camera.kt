@@ -70,6 +70,10 @@ class Camera(
     private var flash = 0
     private var busy = false
     private var closed = false
+    /** последняя экспозиция, которую выбрала автоматика: от неё строится брекетинг */
+    private var autoIso = 100
+    private var autoTime = 10_000_000L
+    private var bracket = false
     private var crop = 1f
     private var useFull = false
     /** Фокус и экспозиция заблокированы долгим нажатием. */
@@ -184,7 +188,7 @@ class Camera(
     private fun applySettings(r: CaptureRequest.Builder, ratio: Float, still: Boolean = false) {
         if (Build.VERSION.SDK_INT >= 30 && zoomRange != null) r.set(CaptureRequest.CONTROL_ZOOM_RATIO, ratio)
         val ae = when {
-            !hasFlash || flash == 0 -> CaptureRequest.CONTROL_AE_MODE_ON
+            !hasFlash || flash == 0 || flash == 3 -> CaptureRequest.CONTROL_AE_MODE_ON
             flash == 1 -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
             else -> CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
         }
@@ -197,10 +201,15 @@ class Camera(
             r.set(CaptureRequest.SENSOR_SENSITIVITY, iso.coerceIn(isoLimits.lower, isoLimits.upper))
             r.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
             r.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposure, 33_333_333L))
-            r.set(CaptureRequest.FLASH_MODE, if (hasFlash && flash == 2 && still) CaptureRequest.FLASH_MODE_SINGLE else CaptureRequest.FLASH_MODE_OFF)
+            r.set(CaptureRequest.FLASH_MODE, when {
+                hasFlash && flash == 3 -> CaptureRequest.FLASH_MODE_TORCH
+                hasFlash && flash == 2 && still -> CaptureRequest.FLASH_MODE_SINGLE
+                else -> CaptureRequest.FLASH_MODE_OFF
+            })
         } else {
             r.set(CaptureRequest.CONTROL_AE_MODE, ae)
-            r.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+            r.set(CaptureRequest.FLASH_MODE,
+                if (hasFlash && flash == 3) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
             r.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev.coerceIn(evRange.lower, evRange.upper))
         }
     }
@@ -208,7 +217,15 @@ class Camera(
     private fun repeat(callback: CameraCaptureSession.CaptureCallback? = null) {
         val r = request ?: return
         applySettings(r, zoom.coerceIn(minZoom, maxHardwareZoom))
-        session?.setRepeatingRequest(r.build(), callback, handler)
+        session?.setRepeatingRequest(r.build(), callback ?: meter, handler)
+    }
+
+    private val meter = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(s: CameraCaptureSession, q: CaptureRequest, result: TotalCaptureResult) {
+            if (q.get(CaptureRequest.CONTROL_AE_MODE) == CaptureRequest.CONTROL_AE_MODE_OFF) return
+            result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { autoIso = it }
+            result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { autoTime = it }
+        }
     }
 
     private fun safely(block: () -> Unit) {
@@ -261,16 +278,17 @@ class Camera(
     }
 
     /** rotation: поворот телефона в градусах (0, 90, 180, 270). false, если камера ещё занята. */
-    fun shoot(total: Float, rotation: Int, frames: Int = 1, full: Boolean = false): Boolean {
+    fun shoot(total: Float, rotation: Int, frames: Int = 1, full: Boolean = false, hdr: Boolean = false): Boolean {
         if (busy || session == null) return false
         busy = true
         safely {
-            expected = frames
+            bracket = hdr
+            expected = if (hdr) 3 else frames
             useFull = full
             collected.clear()
             burstId++
             // серия снимается без вспышки: кадры должны быть с одной экспозицией
-            if (frames > 1 || !hasFlash || flash == 0 || manual) { capture(total, rotation); return@safely }
+            if (expected > 1 || !hasFlash || flash == 0 || flash == 3 || manual) { capture(total, rotation); return@safely }
             // перед вспышкой даём автоэкспозиции сделать предвспышку
             val r = request!!
             var frames = 0
@@ -317,7 +335,7 @@ class Camera(
         if (Build.VERSION.SDK_INT >= 31 && full != null) {
             r.set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
         }
-        if (expected > 1) {
+        if (expected > 1 && !bracket) {
             r.set(CaptureRequest.CONTROL_AE_LOCK, true)
             r.set(CaptureRequest.CONTROL_AWB_LOCK, true)
         }
@@ -336,8 +354,34 @@ class Camera(
                 else fail("Снимок не получился")
             }
         }
-        if (expected > 1) s.captureBurst(List(expected) { r.build() }, callback, handler)
+        if (bracket) {
+            r.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+            s.captureBurst(bracketRequests(r), callback, handler)
+        } else if (expected > 1) s.captureBurst(List(expected) { r.build() }, callback, handler)
         else s.capture(r.build(), callback, handler)
+    }
+
+    /** Три экспозиции: тёмная для света, обычная, светлая для теней. */
+    private fun bracketRequests(r: CaptureRequest.Builder): List<CaptureRequest> {
+        val isoLimits = isoRange
+        val timeLimits = timeRange
+        val baseIso = if (manual) iso else autoIso
+        val baseTime = if (manual) time else autoTime
+        return listOf(0.25, 1.0, 4.0).mapIndexed { i, k ->
+            if (isoLimits != null && timeLimits != null) {
+                // сначала выдержка (не длиннее 1/15, чтобы не смазать), остальное чувствительностью
+                val light = baseIso.toDouble() * baseTime * k
+                val exposure = (baseTime * k).toLong().coerceIn(timeLimits.lower, maxOf(baseTime, 66_000_000L).coerceAtMost(timeLimits.upper))
+                r.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                r.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
+                r.set(CaptureRequest.SENSOR_SENSITIVITY, (light / exposure).toInt().coerceIn(isoLimits.lower, isoLimits.upper))
+                r.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposure, 33_333_333L))
+            } else if (evStep > 0f) {
+                val steps = ((i - 1) * 2f / evStep).toInt()
+                r.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, (ev + steps).coerceIn(evRange.lower, evRange.upper))
+            }
+            r.build()
+        }
     }
 
     fun close() {

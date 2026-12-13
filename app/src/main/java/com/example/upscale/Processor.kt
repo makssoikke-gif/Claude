@@ -41,6 +41,8 @@ object Processor {
         private set
     var info: String? = null
         private set
+    var busyText: String? = null
+        private set
     var listener: (() -> Unit)? = null
     var preparing = false
         private set
@@ -123,6 +125,7 @@ object Processor {
                         val k = 2048f / long
                         result = Bitmap.createScaledBitmap(result, (result.width * k).toInt(), (result.height * k).toInt(), true)
                     }
+                    if (prefs.watermark) result = Watermark.stamp(result)
                     val uri = save(app, "${name}_AI.jpg") { result.compress(Bitmap.CompressFormat.JPEG, 95, it) }
                     result.recycle()
                     val seconds = "%.1f".format((System.currentTimeMillis() - start) / 1000f)
@@ -175,6 +178,7 @@ object Processor {
                     how += " · ${u.used} · вход ${input.width}×${input.height}"
                 }
                 val suffix = if (useAi) "_AI" else "_SERIES"
+                if (prefs.watermark) result = Watermark.stamp(result)
                 val uri = save(app, "$name$suffix.jpg") { result.compress(Bitmap.CompressFormat.JPEG, 95, it) }
                 val seconds = "%.1f".format((System.currentTimeMillis() - start) / 1000f)
                 update { info = "Готово за $seconds с · $how"; last = uri }
@@ -184,6 +188,64 @@ object Processor {
                 if (!keepOriginal) savePlain(app, jpegs[0], crop, aspect)
             } finally {
                 update { pending--; percent = 0 }
+            }
+        }
+    }
+
+    /** Три кадра с разной экспозицией в один. Средний кадр это обычный снимок. */
+    fun addHdr(context: Context, jpegs: List<ByteArray>, crop: Float, keepOriginal: Boolean, aspect: Float = 0f) {
+        val app = context.applicationContext
+        val prefs = Prefs(app)
+        val look = Look(prefs)
+        val chroma = prefs.chroma
+        val name = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val middle = jpegs[jpegs.size / 2]
+        pending++
+        error = null
+        listener?.invoke()
+        ai.execute {
+            try {
+                val start = System.currentTimeMillis()
+                if (keepOriginal) {
+                    val uri = save(app, "$name.jpg") { decode(middle, crop, 4096, aspect).compress(Bitmap.CompressFormat.JPEG, 95, it) }
+                    update { last = uri }
+                }
+                val bitmaps = jpegs.map { decode(it, crop, 4096, aspect) }
+                val w = bitmaps[0].width
+                val h = bitmaps[0].height
+                val frames = bitmaps.map { b -> Frame(w, h) { y0, rows, out -> b.getPixels(out, 0, w, 0, y0, w, rows) } }
+                val merged = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                Hdr.merge(frames, jpegs.size / 2, { y, rows, pixels -> merged.setPixels(pixels, 0, w, 0, y, w, rows) },
+                    { p -> update { percent = p } })
+                bitmaps.forEach { it.recycle() }
+                var result = look.apply(denoise(merged, Chroma.strength(chroma, iso(middle))))
+                if (prefs.watermark) result = Watermark.stamp(result)
+                val uri = save(app, "${name}_HDR.jpg") { result.compress(Bitmap.CompressFormat.JPEG, 96, it) }
+                val seconds = "%.1f".format((System.currentTimeMillis() - start) / 1000f)
+                update { info = "Super HDR за $seconds с"; last = uri }
+            } catch (e: Throwable) {
+                update { error = "HDR не получился: ${e.message}" }
+                if (!keepOriginal) savePlain(app, middle, crop, aspect)
+            } finally {
+                update { pending--; percent = 0 }
+            }
+        }
+    }
+
+    /** Долгая задача в той же очереди, что и снимки: видео «нейрослоп». */
+    fun background(context: Context, failure: String, work: (Upscaler, (Int, String?) -> Unit) -> Pair<Uri, String>) {
+        val app = context.applicationContext
+        pending++
+        error = null
+        listener?.invoke()
+        ai.execute {
+            try {
+                val (uri, text) = work(engine(app)) { p, note -> update { percent = p; if (note != null) info = note; busyText = note } }
+                update { last = uri; info = text }
+            } catch (e: Throwable) {
+                update { error = "$failure: ${e.message}" }
+            } finally {
+                update { pending--; percent = 0; busyText = null }
             }
         }
     }
@@ -229,6 +291,12 @@ object Processor {
         return Bitmap.createBitmap(out, 0, 0, out.width, out.height, Matrix().apply { postRotate(degrees) }, true)
     }
 
+    /** Готовое видео: чтобы миниатюра открывала его. */
+    fun saved(uri: Uri) {
+        last = uri
+        listener?.invoke()
+    }
+
     fun skipped(from: Int) {
         info = "AI не нужен: зум до $from×"
         listener?.invoke()
@@ -246,9 +314,14 @@ object Processor {
                 val uri = save(app, "$name.jpg") { out ->
                     // 200 Мп не уменьшаем ради чистки: разрешение там важнее
                     val strength = if (fits(jpeg, crop)) Chroma.strength(chroma, iso(jpeg)) else null
-                    if (crop <= 1.01f && aspect == 0f && !look.active && strength == null) out.write(jpeg)
-                    else look.apply(denoise(decode(jpeg, crop, if (look.active) 6144 else 8192, aspect), strength))
-                        .compress(Bitmap.CompressFormat.JPEG, 97, out)
+                    // на 200 Мп подпись не ставим: ради неё пришлось бы уменьшать снимок
+                    val mark = prefs.watermark && fits(jpeg, crop)
+                    if (crop <= 1.01f && aspect == 0f && !look.active && strength == null && !mark) out.write(jpeg)
+                    else {
+                        var result = look.apply(denoise(decode(jpeg, crop, if (look.active) 6144 else 8192, aspect), strength))
+                        if (mark) result = Watermark.stamp(result)
+                        result.compress(Bitmap.CompressFormat.JPEG, 97, out)
+                    }
                 }
                 update { last = uri }
             } catch (e: Throwable) {

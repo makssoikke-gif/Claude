@@ -36,6 +36,17 @@ class Prefs(context: Context) {
 
     /** Шумодав цветного шума: 0 выкл, 1 по ISO, 2 всегда. */
     var splash: Boolean get() = p.getBoolean("splash", true); set(v) = p.edit().putBoolean("splash", v).apply()
+    var watermark: Boolean get() = p.getBoolean("watermark", false); set(v) = p.edit().putBoolean("watermark", v).apply()
+    /** видео: формат "ширина x высота x fps" */
+    var videoFormat: String get() = p.getString("vformat", "1920x1080x30")!!; set(v) = p.edit().putString("vformat", v).apply()
+    var ois: Boolean get() = p.getBoolean("ois", true); set(v) = p.edit().putBoolean("ois", v).apply()
+    var eis: Boolean get() = p.getBoolean("eis", true); set(v) = p.edit().putBoolean("eis", v).apply()
+    var gyro: Boolean get() = p.getBoolean("gyro", false); set(v) = p.edit().putBoolean("gyro", v).apply()
+    var horizon: Boolean get() = p.getBoolean("horizon", false); set(v) = p.edit().putBoolean("horizon", v).apply()
+    var antiblur: Boolean get() = p.getBoolean("antiblur", false); set(v) = p.edit().putBoolean("antiblur", v).apply()
+    var slowmo: Boolean get() = p.getBoolean("slowmo", true); set(v) = p.edit().putBoolean("slowmo", v).apply()
+    /** нейрослоп: 0 выкл, 1 = 240p→480p, 2 = 120p→240p */
+    var slop: Int get() = p.getInt("slop", 0); set(v) = p.edit().putInt("slop", v).apply()
     var chroma: Int get() = p.getInt("chroma", 1); set(v) = p.edit().putInt("chroma", v).apply()
 
     var burst: Boolean get() = p.getBoolean("burst", false); set(v) = p.edit().putBoolean("burst", v).apply()

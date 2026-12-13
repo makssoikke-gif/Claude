@@ -65,6 +65,7 @@ class SettingsActivity : Activity() {
 
         title("Цветной шум")
         choice(listOf("не убирать", "авто (в темноте)", "всегда"), p.chroma) { p.chroma = it }
+        toggle("Водяной знак «REDMI Note 13 Pro 5G»", p.watermark) { p.watermark = it }
         toggle("Заставка при запуске", p.splash) { p.splash = it }
         title("Вибромотор: ${Haptics(this).level}", 13f)
         toggle("Сохранять и оригинал", p.keepOriginal) { p.keepOriginal = it }

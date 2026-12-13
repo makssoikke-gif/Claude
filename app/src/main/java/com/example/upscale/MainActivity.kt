@@ -1,5 +1,9 @@
 package com.example.upscale
 
+import kotlin.math.abs
+import android.widget.HorizontalScrollView
+import android.view.animation.OvershootInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.os.Build
 import android.app.ApplicationExitInfo
 import android.app.ActivityManager
@@ -23,6 +27,11 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
+    private companion object {
+        const val HDR = 3
+        const val VIDEO = 4
+    }
+
     private lateinit var prefs: Prefs
     private lateinit var texture: TextureView
     private lateinit var overlay: Overlay
@@ -39,7 +48,13 @@ class MainActivity : Activity() {
     private lateinit var wandIcon: Icon
     private lateinit var seriesIcon: Icon
     private lateinit var timerLabel: TextView
-    private val modeLabels = mutableListOf<TextView>()
+    private lateinit var modes: ModeWheel
+    private lateinit var shutter: Shutter
+    private lateinit var flip: View
+    private lateinit var importIcon: View
+    private var video: VideoMode? = null
+    private var menuOpen = false
+    private var askedAudio = false
     private var openPanel = 0 // 0 закрыта, 1 экспозиция, 2 цвет
     private var manualExposure = false
     private var ev = 0
@@ -50,7 +65,7 @@ class MainActivity : Activity() {
 
     private var camera: Camera? = null
     private var front = false
-    /** 0 Ultra HD, 1 фото, 2 AI фото */
+    /** 0 Ultra HD, 1 фото, 2 AI фото, 3 Super HDR, 4 видео */
     private var mode = 2
     private var shotMode = 2
     private var shotAspect = 0f
@@ -93,6 +108,7 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         prefs = Prefs(this)
+        Feel.init(this)
         // прошлая проба GPU/NPU уронила приложение: возвращаемся на CPU
         val crashed = prefs.probing
         if (crashed != CPU && Processor.pending == 0 && !Processor.preparing && reallyCrashed()) {
@@ -113,9 +129,13 @@ class MainActivity : Activity() {
         // верхняя панель: вспышка, галерея, стрелка меню посередине
         val top = FrameLayout(this)
         flashIcon = icon(Icon.Kind.FLASH, "Вспышка") {
-            prefs.flash = (prefs.flash + 1) % 3; showToggles(); camera?.setFlash(prefs.flash)
+            // фото: выкл, авто, вспышка, фонарик; видео: только фонарик
+            prefs.flash = if (mode == VIDEO) (if (prefs.flash == 3) 0 else 3) else (prefs.flash + 1) % 4
+            showToggles()
+            camera?.setFlash(prefs.flash)
+            video?.setTorch(prefs.flash == 3)
         }
-        val import = icon(Icon.Kind.IMPORT, "Из галереи") {
+        importIcon = icon(Icon.Kind.IMPORT, "Из галереи") {
             startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), 1)
         }
         chevron = icon(Icon.Kind.CHEVRON, "Меню") { toggleMenu() }
@@ -123,7 +143,7 @@ class MainActivity : Activity() {
         fun inTop(v: View, gravity: Int, start: Int, w: Int = 48) = top.addView(v,
             FrameLayout.LayoutParams(px(w), px(48), gravity or Gravity.CENTER_VERTICAL).apply { marginStart = px(start) })
         inTop(flashIcon, Gravity.START, 10)
-        inTop(import, Gravity.START, 66)
+        inTop(importIcon, Gravity.START, 66)
         inTop(chevron, Gravity.CENTER_HORIZONTAL, 0, 64)
         top.addView(timerLabel, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = px(16) })
         column.addView(top, LinearLayout.LayoutParams(-1, 0, 1.6f))
@@ -156,19 +176,16 @@ class MainActivity : Activity() {
         val slotHeight = minOf(metrics.widthPixels * 4 / 3, metrics.heightPixels - px(250))
         column.addView(slot, LinearLayout.LayoutParams(-1, slotHeight))
 
-        column.addView(icon(Icon.Kind.HANDLE, "Меню") { toggleMenu() }, LinearLayout.LayoutParams(px(72), px(18)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL })
+        val handle = icon(Icon.Kind.HANDLE, "Меню") { toggleMenu() }
+        pull(handle)
+        pull(top)
+        column.addView(handle, LinearLayout.LayoutParams(px(72), px(18)).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
-        // режимы
-        val modes = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        listOf("Ultra HD", "Фото", "AI Фото").forEachIndexed { i, name ->
-            val item = label(name, 16f) { mode = i; prefs.mode = i; showToggles(); showProgress(); warmUp() }
-            item.setPadding(px(20), px(8), px(20), px(8))
-            item.setShadowLayer(6f, 0f, 0f, Color.BLACK)
-            modeLabels.add(item)
-            modes.addView(item)
+        // режимы: по кругу
+        modes = ModeWheel(this, listOf(VIDEO to "Видео", 1 to "Фото", 2 to "AI Фото", HDR to "Super HDR", 0 to "Ultra HD")) {
+            setMode(it)
         }
-        column.addView(modes, LinearLayout.LayoutParams(-1, px(44)))
+        column.addView(modes, LinearLayout.LayoutParams(-1, px(52)))
 
         // нижняя панель
         val bottom = FrameLayout(this)
@@ -179,9 +196,10 @@ class MainActivity : Activity() {
             contentDescription = "Последнее фото"
             setOnClickListener { openLast() }
         }
-        val shutter = Shutter(this).apply { contentDescription = "Снять"; setOnClickListener { onShutter() } }
-        val flip = icon(Icon.Kind.FLIP, "Сменить камеру") {
+        shutter = Shutter(this).apply { contentDescription = "Снять"; setOnClickListener { onShutter() } }
+        flip = icon(Icon.Kind.FLIP, "Сменить камеру") {
             front = !front; wheel.set(1f); manualExposure = false; ev = 0; evBefore = null; restart()
+            flip.animate().rotationBy(180f).setDuration(300).start()
         }
         bottom.addView(thumb, FrameLayout.LayoutParams(px(44), px(44), Gravity.CENTER_VERTICAL or Gravity.START).apply { marginStart = px(30) })
         bottom.addView(shutter, FrameLayout.LayoutParams(px(78), px(78), Gravity.CENTER))
@@ -205,8 +223,10 @@ class MainActivity : Activity() {
         if (state == null && prefs.splash && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             splash = Splash(this).also { it.show() }
         }
-        rotating.addAll(listOf(flashIcon, import, timerLabel, thumb, flip, evIcon, wandIcon, seriesIcon))
+        rotating.addAll(listOf(flashIcon, importIcon, timerLabel, thumb, flip, evIcon, wandIcon, seriesIcon))
         listenToFinder()
+        listOf(flashIcon, importIcon, chevron, evIcon, wandIcon, seriesIcon, thumb).forEach { it.springy() }
+        shutter.springy()
 
         texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) = restart()
@@ -238,6 +258,16 @@ class MainActivity : Activity() {
         })
         val taps = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
+            // вбок: соседний режим, вверх или вниз: шторка
+            override fun onFling(from: MotionEvent?, to: MotionEvent, vx: Float, vy: Float): Boolean {
+                if (from == null) return false
+                val dx = to.x - from.x
+                val dy = to.y - from.y
+                if (abs(dx) > px(70) && abs(dx) > 1.5f * abs(dy)) {
+                    if (modes.isEnabled) modes.step(if (dx < 0) 1 else -1)
+                } else if (abs(dy) > px(90)) toggleMenu()
+                return true
+            }
             override fun onSingleTapUp(e: MotionEvent): Boolean { focusAt(e.x, e.y, false); return true }
             override fun onLongPress(e: MotionEvent) {
                 finder.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -250,7 +280,7 @@ class MainActivity : Activity() {
         var startEv = 0
         finder.setOnTouchListener { _, e ->
             if (e.actionMasked == MotionEvent.ACTION_DOWN) {
-                ignore = menu.visibility == View.VISIBLE
+                ignore = menuOpen
                 if (ignore) toggleMenu()
                 sliding = !ignore && overlay.onSlider(e.x, e.y)
                 if (sliding) { startY = e.y; startEv = ev; overlay.hold() }
@@ -287,6 +317,13 @@ class MainActivity : Activity() {
 
     private fun focusAt(x: Float, y: Float, lock: Boolean) {
         restoreBrightness()
+        video?.let {
+            Feel.tick()
+            overlay.showFocus(x, y, false)
+            overlay.brightness = -1f
+            it.focus(x / finder.width, y / finder.height)
+            return
+        }
         overlay.showFocus(x, y, lock)
         updateBrightness()
         // превью может быть шире окна (16:9, 1:1), считаем от полного кадра
@@ -313,11 +350,40 @@ class MainActivity : Activity() {
         showToggles()
     }
 
+    /** Шторку можно не только нажать, но и дёрнуть. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun pull(view: View) {
+        var startY = 0f
+        var done = false
+        view.setOnTouchListener { v, e ->
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) { startY = e.rawY; done = false }
+            if (e.actionMasked == MotionEvent.ACTION_MOVE && !done && abs(e.rawY - startY) > px(24)) {
+                done = true
+                toggleMenu()
+            }
+            if (e.actionMasked == MotionEvent.ACTION_UP && !done) v.performClick()
+            true
+        }
+    }
+
     private fun toggleMenu() {
-        val open = menu.visibility != View.VISIBLE
-        if (open) { openPanel = 0; showPanel(); showMenu() }
-        menu.visibility = if (open) View.VISIBLE else View.GONE
-        chevron.animate().rotation(if (open) 180f else 0f).setDuration(150).start()
+        if (video?.recording == true) return
+        menuOpen = !menuOpen
+        Feel.click()
+        menu.animate().cancel()
+        if (menuOpen) {
+            openPanel = 0
+            showPanel()
+            showMenu()
+            menu.visibility = View.VISIBLE
+            menu.alpha = 0f
+            menu.translationY = -px(48).toFloat()
+            menu.animate().alpha(1f).translationY(0f).setDuration(320).setInterpolator(OvershootInterpolator(1.1f)).start()
+        } else {
+            menu.animate().alpha(0f).translationY(-px(32).toFloat()).setDuration(170)
+                .setInterpolator(DecelerateInterpolator()).withEndAction { menu.visibility = View.GONE }.start()
+        }
+        chevron.animate().rotation(if (menuOpen) 180f else 0f).setDuration(220).start()
     }
 
     private fun showMenu() {
@@ -327,18 +393,79 @@ class MainActivity : Activity() {
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                background = rounded(0xFF2B2B2B.toInt(), 16)
-                setOnClickListener { action() }
+                background = rounded(if (on) 0xFF3A3220.toInt() else 0xFF2B2B2B.toInt(), 18)
+                setOnClickListener { Feel.click(); action() }
+                springy()
             }
-            for ((text, size) in listOf(value to 17f, caption to 11f)) {
+            for ((text, size) in listOf(value to 16f, caption to 11f)) {
                 box.addView(label(text, size).apply {
                     setPadding(0, 0, 0, 0)
                     setTextColor(if (on) ACCENT else Color.WHITE)
                 })
             }
-            to.addView(box, LinearLayout.LayoutParams(0, px(64), 1f).apply { setMargins(px(4), px(4), px(4), px(4)) })
+            to.addView(box, LinearLayout.LayoutParams(0, px(60), 1f).apply { setMargins(px(4), px(4), px(4), px(4)) })
         }
         fun refresh() { showToggles(); showMenu() }
+        fun all() = tile(menu.getChildAt(menu.childCount - 1) as LinearLayout, "⚙", "все настройки", false) {
+            toggleMenu(); startActivity(Intent(this, SettingsActivity::class.java))
+        }
+
+        if (mode == VIDEO) {
+            val v = video ?: return
+            fun chips(items: List<Pair<String, Boolean>>, pick: (Int) -> Unit) {
+                val line = LinearLayout(this)
+                items.forEachIndexed { i, (text, on) ->
+                    val chip = label(text, 14f) { Feel.click(); pick(i) }.apply {
+                        setTextColor(if (on) Color.BLACK else Color.WHITE)
+                        background = rounded(if (on) ACCENT else 0xFF2B2B2B.toInt(), 18)
+                    }
+                    line.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { setMargins(px(4), px(4), px(4), px(4)) })
+                }
+                menu.addView(HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(line)
+                })
+            }
+            fun choose(f: VideoFormat) { prefs.videoFormat = f.key; prefs.slop = 0; restart(); showMenu() }
+            fun toggle(change: () -> Unit) { change(); restart(); showMenu() }
+            val current = v.format
+            val sizes = v.formats.distinctBy { it.size }
+            chips(sizes.map { it.sizeName to (it.size == current.size) }) { i ->
+                // по возможности сохраняем частоту кадров
+                val same = v.formats.filter { it.size == sizes[i].size }
+                choose(same.firstOrNull { it.fps == current.fps } ?: same.firstOrNull { it.fps == 30 } ?: same.first())
+            }
+            val rates = v.formats.filter { it.size == current.size }
+            chips(rates.map { "${it.fps} fps" to (it == current) }) { choose(rates[it]) }
+
+            val stab = row()
+            tile(stab, if (!v.hasOis) "нет" else if (prefs.ois) "вкл" else "выкл", "оптическая", v.hasOis && prefs.ois) {
+                toggle { prefs.ois = !prefs.ois }
+            }
+            tile(stab, if (!v.hasEis) "нет" else if (prefs.eis) "вкл" else "выкл", "цифровая", v.hasEis && prefs.eis) {
+                toggle { prefs.eis = !prefs.eis }
+            }
+            tile(stab, if (!v.ownStabilizers) "нет" else if (prefs.gyro) "вкл" else "выкл", "супер-стаб", v.ownStabilizers && prefs.gyro) {
+                toggle { prefs.gyro = !prefs.gyro }
+            }
+            val more = row()
+            tile(more, if (!v.ownStabilizers) "нет" else if (prefs.horizon) "вкл" else "выкл", "горизонт", v.ownStabilizers && prefs.horizon) {
+                toggle { prefs.horizon = !prefs.horizon }
+            }
+            tile(more, if (!v.ownStabilizers) "нет" else if (prefs.antiblur) "вкл" else "выкл", "антисмаз", v.ownStabilizers && prefs.antiblur) {
+                toggle { prefs.antiblur = !prefs.antiblur }
+            }
+            tile(more, if (prefs.slowmo) "вкл" else "выкл", "слоу-мо 120+", prefs.slowmo) { prefs.slowmo = !prefs.slowmo; showMenu() }
+            tile(row(), listOf("выкл", "240p/15 → 480p · лёгкая", "120p/15 → 240p · тяжёлая")[prefs.slop], "нейрослоп", prefs.slop != 0) {
+                toggle { prefs.slop = (prefs.slop + 1) % 3 }
+            }
+            val last = row()
+            tile(last, if (prefs.timer == 0) "выкл" else "${prefs.timer} с", "таймер", prefs.timer != 0) { cycleTimer(); showMenu() }
+            tile(last, if (prefs.grid) "вкл" else "выкл", "сетка", prefs.grid) { prefs.grid = !prefs.grid; refresh() }
+            tile(last, "±", "экспозиция", ev != 0) { toggleMenu(); openPanel = 1; showPanel() }
+            all()
+            return
+        }
 
         val formats = row()
         listOf("4:3", "16:9", "1:1").forEachIndexed { i, name ->
@@ -356,7 +483,10 @@ class MainActivity : Activity() {
         tile(third, listOf("выкл", "авто", "вкл")[prefs.chroma], "цветной шум", prefs.chroma != 0) {
             prefs.chroma = (prefs.chroma + 1) % 3; refresh()
         }
-        tile(third, "⚙", "все настройки", false) { toggleMenu(); startActivity(Intent(this, SettingsActivity::class.java)) }
+        tile(third, if (prefs.watermark) "вкл" else "выкл", "водяной знак", prefs.watermark) {
+            prefs.watermark = !prefs.watermark; refresh()
+        }
+        all()
     }
 
     private fun choices(items: List<String>, selected: Int, pick: (Int) -> Unit) {
@@ -387,6 +517,7 @@ class MainActivity : Activity() {
 
     private fun sendExposure() {
         camera?.setExposure(manualExposure, ev, iso, shutterNanos)
+        video?.setExposure(ev)
         evIcon.color = if (manualExposure || ev != 0) ACCENT else Color.WHITE
         updateBrightness()
     }
@@ -404,7 +535,12 @@ class MainActivity : Activity() {
         panel.removeAllViews()
         panel.visibility = if (openPanel == 0) View.GONE else View.VISIBLE
         showSideButtons()
-        if (openPanel == 1) {
+        if (openPanel == 1 && mode == VIDEO) {
+            val v = video ?: return
+            val range = v.evRange
+            slider(range.upper - range.lower, ev - range.lower,
+                { "Коррекция %+.1f EV".format((it + range.lower) * v.evStep) }) { ev = it + range.lower; evBefore = null; sendExposure() }
+        } else if (openPanel == 1) {
             val cam = camera ?: return
             choices(listOf("Авто", "Вручную"), if (manualExposure) 1 else 0) {
                 if (it == 1 && cam.isoRange == null) status.text = "Камера не даёт ручную экспозицию"
@@ -449,35 +585,138 @@ class MainActivity : Activity() {
     }
 
     private fun applyZoom(value: Float) {
+        video?.let { it.setZoom(value); return }
         camera?.setZoom(value)
         texture.scaleX = digitalZoom()
         texture.scaleY = digitalZoom()
     }
 
     private fun showToggles() {
+        val recording = video?.recording == true
         flashIcon.state = prefs.flash
-        flashIcon.color = if (prefs.flash == 0) Color.WHITE else ACCENT
-        timerLabel.text = if (prefs.timer == 0) "" else "${prefs.timer} с"
-        modeLabels.forEachIndexed { i, item -> item.setTextColor(if (i == mode) ACCENT else Color.WHITE) }
+        flashIcon.color = if (prefs.flash == 0 || (mode == VIDEO && prefs.flash != 3)) Color.WHITE else ACCENT
+        timerLabel.text = if (recording) timeText() else if (prefs.timer == 0) "" else "${prefs.timer} с"
+        timerLabel.setTextColor(if (recording) 0xFFFF5252.toInt() else ACCENT)
+        modes.show(mode)
+        shutter.state(mode == VIDEO, recording)
+        // во время записи остаются только затвор, фонарик и зум
+        modes.isEnabled = !recording
+        for (v in listOf(modes, flip, importIcon, chevron)) {
+            v.animate().alpha(if (recording) 0f else 1f).setDuration(200).start()
+            v.isEnabled = !recording
+        }
         overlay.grid = prefs.grid
-        screen.ratio = listOf(4f / 3f, 16f / 9f, 1f)[prefs.format]
+        screen.ratio = video?.ratio ?: listOf(4f / 3f, 16f / 9f, 1f)[prefs.format]
         seriesIcon.state = prefs.burstFrames
         showSideButtons()
     }
 
+    private fun timeText(): String {
+        val s = video?.seconds ?: 0
+        return "● %02d:%02d".format(s / 60, s % 60)
+    }
+
+    private val clock = object : Runnable {
+        override fun run() {
+            if (video?.recording != true) return
+            timerLabel.text = timeText()
+            timerLabel.postDelayed(this, 500)
+        }
+    }
+
     private fun showSideButtons() {
         evIcon.visibility = if (wheelOpen) View.INVISIBLE else View.VISIBLE
-        wandIcon.visibility = evIcon.visibility
-        seriesIcon.visibility = if (!wheelOpen && openPanel == 0 && prefs.burst && mode != 0) View.VISIBLE else View.GONE
+        wandIcon.visibility = if (wheelOpen || mode == VIDEO) View.INVISIBLE else View.VISIBLE
+        seriesIcon.visibility = if (!wheelOpen && openPanel == 0 && prefs.burst && (mode == 1 || mode == 2)) View.VISIBLE else View.GONE
+    }
+
+    private fun setMode(next: Int) {
+        if (next == mode) return
+        if (video?.recording == true || counting) { modes.show(mode); return }
+        val camerasChange = next == VIDEO || mode == VIDEO
+        mode = next
+        prefs.mode = next
+        if (menuOpen) toggleMenu()
+        openPanel = 0
+        finder.alpha = 0.15f
+        finder.animate().alpha(1f).setDuration(if (camerasChange) 550 else 260).start()
+        if (camerasChange) {
+            manualExposure = false
+            ev = 0
+            evBefore = null
+            wheel.set(1f)
+            restart()
+        }
+        showPanel()
+        showToggles()
+        showProgress()
+        warmUp()
+    }
+
+    private fun startVideo() {
+        if (!askedAudio && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            askedAudio = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3)
+        }
+        try {
+            val v = VideoMode(this, finder.video, front,
+                onReady = { ratio -> screen.ratio = ratio },
+                onStatus = { status.text = it },
+                onSaved = { Processor.saved(it) },
+                onStopped = { showToggles() })
+            video = v
+            v.start()
+            wheel.minZoom = v.minZoom
+            v.setZoom(wheel.zoom)
+            v.setExposure(ev)
+            v.setTorch(prefs.flash == 3)
+            status.text = "${v.format.sizeName} · ${v.format.fps} fps" + if (prefs.slop > 0) " · нейрослоп" else ""
+        } catch (e: Exception) {
+            status.text = "Видео: ${e.message}"
+        }
+    }
+
+    private fun onVideoShutter() {
+        val v = video ?: return
+        if (v.recording) {
+            v.stop()
+            Feel.heavy()
+            showToggles()
+            showProgress()
+            return
+        }
+        if (prefs.slop > 0 && Processor.pending > 0) { status.text = "Дождитесь окончания обработки"; return }
+        if (menuOpen) toggleMenu()
+        countdown {
+            if (video?.record(rotation) != true) return@countdown
+            Feel.heavy()
+            showToggles()
+            timerLabel.post(clock)
+        }
+    }
+
+    private fun countdown(action: () -> Unit) {
+        var left = prefs.timer
+        if (left == 0) { action(); return }
+        counting = true
+        val tick = object : Runnable {
+            override fun run() {
+                if (!counting) return
+                overlay.countdown = left
+                if (left > 0) Feel.tick()
+                if (left-- == 0) { counting = false; action() } else overlay.postDelayed(this, 1000)
+            }
+        }
+        tick.run()
     }
 
     private fun showProgress() {
         val error = Processor.error
         status.text = when {
             error != null -> error
-            Processor.pending > 0 -> "Обработка ${Processor.percent}%" +
+            Processor.pending > 0 -> (Processor.busyText ?: "Обработка ${Processor.percent}%") +
                 if (Processor.pending > 1) " · в очереди ${Processor.pending}" else ""
-            else -> Processor.info ?: if (mode == 0) sensorLabel else ""
+            else -> Processor.info ?: if (mode == 0) sensorLabel else status.text.takeIf { mode == VIDEO } ?: ""
         }
         val uri = Processor.last ?: return
         if (uri.toString() == shownThumb) return
@@ -492,9 +731,10 @@ class MainActivity : Activity() {
     private fun openLast() {
         val uri = Processor.last ?: return
         // REVIEW: галерея открывает снимок как из камеры, со всей лентой; VIEW запасной вариант
+        val type = contentResolver.getType(uri) ?: "image/jpeg"
         for (action in listOf("com.android.camera.action.REVIEW", Intent.ACTION_VIEW)) {
             try {
-                startActivity(Intent(action).setDataAndType(uri, "image/jpeg")
+                startActivity(Intent(action).setDataAndType(uri, type)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                 return
             } catch (e: Exception) {
@@ -506,6 +746,7 @@ class MainActivity : Activity() {
     private fun restart() {
         stop()
         if (!resumed || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
+        if (mode == VIDEO) { startVideo(); return }
         val surface = texture.surfaceTexture ?: return
         try {
             camera = Camera(this, front, surface,
@@ -525,6 +766,8 @@ class MainActivity : Activity() {
                     val side = (camera?.nativeSide ?: 0) * (if (shotAspect == 1f) 0.75f else 1f)
                     val real = (side / maxOf(shotZoom, 1f)).toInt()
                     when {
+                        shotMode == HDR && frames.size == 3 ->
+                            Processor.addHdr(this, frames, crop, prefs.keepOriginal, shotAspect)
                         frames.size > 1 -> Processor.addBurst(this, frames, crop, useAi && !skip, prefs.keepOriginal, real, shotAspect)
                         !useAi || skip -> {
                             Processor.savePlain(this, frames[0], crop, shotAspect)
@@ -544,34 +787,32 @@ class MainActivity : Activity() {
         restoreBrightness()
         camera?.close()
         camera = null
+        counting = false
+        overlay.countdown = 0
+        video?.release()
+        video = null
     }
 
     private fun onShutter() {
         if (counting) return
-        if (Processor.pending >= (if (prefs.burst && mode != 0) 2 else 5)) { status.text = "Подождите, очередь обработки заполнена"; return }
-        var left = prefs.timer
-        if (left == 0) { shoot(); return }
-        counting = true
-        val tick = object : Runnable {
-            override fun run() {
-                if (!counting) return
-                overlay.countdown = left
-                if (left-- == 0) { counting = false; shoot() } else overlay.postDelayed(this, 1000)
-            }
-        }
-        tick.run()
+        if (mode == VIDEO) { onVideoShutter(); return }
+        val heavy = mode == HDR || (prefs.burst && mode != 0)
+        if (Processor.pending >= (if (heavy) 2 else 5)) { status.text = "Подождите, очередь обработки заполнена"; return }
+        countdown { shoot() }
     }
 
     private fun shoot() {
         val zoom = wheel.zoom
         // Ultra HD: полный сенсор, поэтому без серии и без AI
-        val frames = if (prefs.burst && mode != 0) prefs.burstFrames else 1
+        val frames = if (prefs.burst && (mode == 1 || mode == 2)) prefs.burstFrames else 1
         val full = mode == 0 || (mode == 2 && prefs.fullRes)
         val aspect = listOf(0f, 16f / 9f, 1f)[prefs.format]
-        if (camera?.shoot(zoom, rotation, frames, full) != true) return
+        if (camera?.shoot(zoom, rotation, frames, full, mode == HDR) != true) return
+        Feel.heavy()
         shotMode = mode
         shotAspect = aspect
         if (frames > 1) status.text = "Серия $frames кадров, держите ровно…"
+        if (mode == HDR) status.text = "Super HDR, держите ровно…"
         shotZoom = zoom
         if (prefs.sound) sound.play(MediaActionSound.SHUTTER_CLICK)
         texture.alpha = 0.3f
@@ -588,7 +829,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (menu.visibility == View.VISIBLE) toggleMenu() else super.onBackPressed()
+        if (menuOpen) toggleMenu() else super.onBackPressed()
     }
 
     /** Закрытие приложения во время долгой загрузки модели это не падение. */
@@ -635,6 +876,10 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        if (code == 3) {
+            if (results.firstOrNull() != PackageManager.PERMISSION_GRANTED) status.text = "Без микрофона видео будет без звука"
+            return
+        }
         if (results.firstOrNull() != PackageManager.PERMISSION_GRANTED) status.text = "Нужно разрешение на камеру"
         else if (texture.isAvailable) restart()
     }

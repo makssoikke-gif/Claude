@@ -1,10 +1,10 @@
 package com.example.upscale
 
+import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.*
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -17,7 +17,10 @@ fun View.dp(v: Float) = v * resources.displayMetrics.density
 
 /** Окно видоискателя: превью 3:4 заполняет его целиком, лишнее обрезается. */
 class Viewfinder(context: Context, private val texture: View, private val overlay: View) : ViewGroup(context) {
-    init { addView(texture); addView(overlay) }
+    /** сюда ставится превью видео, поверх фото-превью */
+    val video = FrameLayout(context)
+
+    init { addView(texture); addView(video); addView(overlay) }
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val w = MeasureSpec.getSize(widthSpec)
@@ -25,6 +28,7 @@ class Viewfinder(context: Context, private val texture: View, private val overla
         setMeasuredDimension(w, h)
         val tw = maxOf(w, ceil(h * 3 / 4f).toInt())
         texture.measure(exactly(tw), exactly(tw * 4 / 3))
+        video.measure(exactly(w), exactly(h))
         overlay.measure(exactly(w), exactly(h))
     }
 
@@ -34,6 +38,7 @@ class Viewfinder(context: Context, private val texture: View, private val overla
         val x = (r - l - texture.measuredWidth) / 2
         val y = (b - t - texture.measuredHeight) / 2
         texture.layout(x, y, x + texture.measuredWidth, y + texture.measuredHeight)
+        video.layout(0, 0, r - l, b - t)
         overlay.layout(0, 0, r - l, b - t)
     }
 }
@@ -217,7 +222,9 @@ class Icon(context: Context, private val kind: Kind) : View(context) {
                     moveTo(2 * u, -12 * u); lineTo(-7 * u, 2 * u); lineTo(-1 * u, 2 * u)
                     lineTo(-2 * u, 12 * u); lineTo(7 * u, -2 * u); lineTo(1 * u, -2 * u); close()
                 }
+                if (state == 3) paint.style = Paint.Style.FILL_AND_STROKE
                 c.drawPath(bolt, paint)
+                paint.style = Paint.Style.STROKE
                 if (state == 0) line(-9f, -11f, 9f, 11f)
                 if (state == 1) text("A", 10f, 12f, 11f)
             }
@@ -289,7 +296,7 @@ class ZoomWheel(context: Context, private val onZoom: (Float) -> Unit) : View(co
     fun set(value: Float) {
         val v = value.coerceIn(minZoom, maxZoom)
         if (v == zoom) return
-        if (v.toInt() != zoom.toInt()) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        if (v.toInt() != zoom.toInt()) Feel.tick()
         zoom = v
         invalidate()
         onZoom(v)
@@ -402,17 +409,46 @@ class ZoomWheel(context: Context, private val onZoom: (Float) -> Unit) : View(co
     }
 }
 
-/** Белая кнопка затвора с кольцом. */
 class Shutter(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var redness = 0f
+    private var square = 0f
+    private var morph: ValueAnimator? = null
+
+    /** режим видео: внутри красный круг, во время записи квадрат */
+    fun state(video: Boolean, recording: Boolean) {
+        val red = if (video) 1f else 0f
+        val stop = if (recording) 1f else 0f
+        if (red == redness && stop == square) return
+        val fromRed = redness
+        val fromSquare = square
+        morph?.cancel()
+        morph = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260
+            addUpdateListener {
+                val k = it.animatedValue as Float
+                redness = fromRed + (red - fromRed) * k
+                square = fromSquare + (stop - fromSquare) * k
+                invalidate()
+            }
+            start()
+        }
+    }
+
     override fun setPressed(pressed: Boolean) { super.setPressed(pressed); invalidate() }
     override fun onDraw(c: Canvas) {
+        val cx = width / 2f
+        val cy = height / 2f
         val r = min(width, height) / 2f
         paint.color = Color.WHITE
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = dp(4f)
-        c.drawCircle(width / 2f, height / 2f, r - dp(2f), paint)
+        c.drawCircle(cx, cy, r - dp(2f), paint)
         paint.style = Paint.Style.FILL
-        c.drawCircle(width / 2f, height / 2f, r - dp(if (isPressed) 14f else 9f), paint)
+        paint.color = ArgbEvaluator().evaluate(redness, Color.WHITE, 0xFFF44336.toInt()) as Int
+        val full = r - dp(if (isPressed) 14f else 9f)
+        val half = full + (r * 0.4f - full) * square
+        c.drawRoundRect(cx - half, cy - half, cx + half, cy + half,
+            half + (dp(7f) - half) * square, half + (dp(7f) - half) * square, paint)
     }
 }
