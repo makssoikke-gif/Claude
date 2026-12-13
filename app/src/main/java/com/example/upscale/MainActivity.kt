@@ -88,6 +88,8 @@ class MainActivity : Activity() {
         if (action != null) setOnClickListener { action() }
     }
 
+    private var splash: Splash? = null
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         prefs = Prefs(this)
@@ -199,6 +201,10 @@ class MainActivity : Activity() {
             fitsSystemWindows = true
         }
         setContentView(screen)
+        // только при настоящем запуске, не при возврате и не поверх запроса разрешения
+        if (state == null && prefs.splash && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            splash = Splash(this).also { it.show() }
+        }
         rotating.addAll(listOf(flashIcon, import, timerLabel, thumb, flip, evIcon, wandIcon, seriesIcon))
         listenToFinder()
 
@@ -613,6 +619,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        splash?.dismiss()
         resumed = false
         counting = false
         overlay.countdown = 0

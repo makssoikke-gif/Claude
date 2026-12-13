@@ -35,6 +35,7 @@ class Prefs(context: Context) {
     var format: Int get() = p.getInt("format", 0); set(v) = p.edit().putInt("format", v).apply()
 
     /** Шумодав цветного шума: 0 выкл, 1 по ISO, 2 всегда. */
+    var splash: Boolean get() = p.getBoolean("splash", true); set(v) = p.edit().putBoolean("splash", v).apply()
     var chroma: Int get() = p.getInt("chroma", 1); set(v) = p.edit().putInt("chroma", v).apply()
 
     var burst: Boolean get() = p.getBoolean("burst", false); set(v) = p.edit().putBoolean("burst", v).apply()
