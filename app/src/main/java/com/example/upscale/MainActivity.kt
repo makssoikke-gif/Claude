@@ -1,5 +1,8 @@
 package com.example.upscale
 
+import android.os.Build
+import android.app.ApplicationExitInfo
+import android.app.ActivityManager
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -90,7 +93,7 @@ class MainActivity : Activity() {
         prefs = Prefs(this)
         // прошлая проба GPU/NPU уронила приложение: возвращаемся на CPU
         val crashed = prefs.probing
-        if (crashed != CPU && Processor.pending == 0) {
+        if (crashed != CPU && Processor.pending == 0 && !Processor.preparing && reallyCrashed()) {
             prefs.engine = CPU
             prefs.probing = CPU
             Toast.makeText(this, "${ENGINES[crashed]} уронил приложение, включён CPU", Toast.LENGTH_LONG).show()
@@ -157,7 +160,7 @@ class MainActivity : Activity() {
         // режимы
         val modes = LinearLayout(this).apply { gravity = Gravity.CENTER }
         listOf("Ultra HD", "Фото", "AI Фото").forEachIndexed { i, name ->
-            val item = label(name, 16f) { mode = i; prefs.mode = i; showToggles(); showProgress() }
+            val item = label(name, 16f) { mode = i; prefs.mode = i; showToggles(); showProgress(); warmUp() }
             item.setPadding(px(20), px(8), px(20), px(8))
             item.setShadowLayer(6f, 0f, 0f, Color.BLACK)
             modeLabels.add(item)
@@ -578,6 +581,18 @@ class MainActivity : Activity() {
         if (menu.visibility == View.VISIBLE) toggleMenu() else super.onBackPressed()
     }
 
+    /** Закрытие приложения во время долгой загрузки модели это не падение. */
+    private fun reallyCrashed(): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return true
+        val last = getSystemService(ActivityManager::class.java)
+            .getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull() ?: return true
+        return last.reason == ApplicationExitInfo.REASON_CRASH || last.reason == ApplicationExitInfo.REASON_CRASH_NATIVE
+    }
+
+    private fun warmUp() {
+        if (mode == 2) Processor.prepare(this)
+    }
+
     override fun onResume() {
         super.onResume()
         resumed = true
@@ -587,6 +602,7 @@ class MainActivity : Activity() {
         Processor.listener = { showProgress() }
         shownThumb = null
         showProgress()
+        warmUp()
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), 2)
         } else if (texture.isAvailable) restart()

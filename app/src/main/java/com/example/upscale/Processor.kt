@@ -42,6 +42,30 @@ object Processor {
     var info: String? = null
         private set
     var listener: (() -> Unit)? = null
+    var preparing = false
+        private set
+
+    /** Вызывать из главного потока: грузит модель в фоне до первого снимка. */
+    fun prepare(context: Context) {
+        val app = context.applicationContext
+        if (preparing || pending > 0) return
+        val model = Prefs(app).modelFile
+        preparing = true
+        ai.execute {
+            try {
+                val u = engine(app)
+                update { if (pending == 0) info = "Готовлю модель…" }
+                val loaded = u.prepare(model)
+                update {
+                    if (pending == 0) info = if (loaded && u.loadSeconds > 0) "Модель готова за ${"%.1f".format(u.loadSeconds)} с · ${u.used}" else null
+                }
+            } catch (e: Throwable) {
+                update { if (pending == 0) info = null }
+            } finally {
+                update { preparing = false }
+            }
+        }
+    }
 
     private fun engine(app: Context) = upscaler ?: Upscaler(app).also { upscaler = it }
 
@@ -101,7 +125,8 @@ object Processor {
                     val uri = save(app, "${name}_AI.jpg") { result.compress(Bitmap.CompressFormat.JPEG, 95, it) }
                     result.recycle()
                     val seconds = "%.1f".format((System.currentTimeMillis() - start) / 1000f)
-                    update { info = "Готово за $seconds с · ${u.used} · вход $inputSize" + (u.note?.let { "\n$it" } ?: "") }
+                    val load = if (u.loadSeconds > 0) " (загрузка модели ${"%.1f".format(u.loadSeconds)} с)" else ""
+                    update { info = "Готово за $seconds с$load · ${u.used} · вход $inputSize" + (u.note?.let { "\n$it" } ?: "") }
                     val saved = original
                     if (!keepOriginal && saved != null) app.contentResolver.delete(saved, null, null)
                     update { last = uri }

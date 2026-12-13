@@ -39,6 +39,9 @@ class Upscaler(private val context: Context) {
         private set
     var note: String? = null
         private set
+    /** Сколько секунд заняла последняя загрузка модели; 0, если она уже была в памяти. */
+    var loadSeconds = 0f
+        private set
 
     init {
         Os.setenv("ADSP_LIBRARY_PATH", context.applicationInfo.nativeLibraryDir, true)
@@ -51,9 +54,30 @@ class Upscaler(private val context: Context) {
     }
 
     private fun create(name: String, engine: Int, threads: Int, extra: Map<String, String> = emptyMap(),
-        profile: String? = null): OrtSession {
+        profile: String? = null, cache: File? = null): OrtSession {
+        // готовый скомпилированный граф грузится за секунды, компиляция под NPU занимает минуту
+        if (cache != null && cache.exists()) {
+            try {
+                return build(cache.absolutePath, name, engine, threads, extra, profile, null)
+            } catch (e: Throwable) {
+                cache.delete()
+            }
+        }
         val path = extract(name)
-        return OrtSession.SessionOptions().use { o ->
+        if (cache != null) {
+            try {
+                return build(path, name, engine, threads, extra, profile, cache)
+            } catch (e: Throwable) {
+                // либо модель не идёт на NPU, либо не вышло записать кэш: пробуем без него
+                cache.delete()
+            }
+        }
+        return build(path, name, engine, threads, extra, profile, null)
+    }
+
+    private fun build(path: String, name: String, engine: Int, threads: Int, extra: Map<String, String>,
+        profile: String?, save: File?): OrtSession =
+        OrtSession.SessionOptions().use { o ->
             o.setIntraOpNumThreads(threads)
             // потоки не крутятся вхолостую: меньше нагрев
             o.addConfigEntry("session.intra_op.allow_spinning", "0")
@@ -69,8 +93,21 @@ class Upscaler(private val context: Context) {
                 if (MIXED !in extra) o.addConfigEntry("session.disable_cpu_ep_fallback", "1")
             }
             if (profile != null) o.enableProfiling(profile)
+            if (save != null) {
+                o.addConfigEntry("ep.context_enable", "1")
+                o.addConfigEntry("ep.context_file_path", save.absolutePath)
+                o.addConfigEntry("ep.context_embed_mode", "1")
+            }
             env.createSession(path, o)
         }
+
+    private val version get() = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+
+    /** Файл скомпилированного графа. Кэш прошлых версий приложения удаляется. */
+    private fun compiled(name: String, variant: Int): File {
+        val dir = File(context.filesDir, "compiled").apply { mkdirs() }
+        dir.listFiles()?.filter { !it.name.startsWith("$version-") }?.forEach { it.delete() }
+        return File(dir, "$version-$variant-$name")
     }
 
     /** Для NPU сначала пробуем квантованную модель, затем обычную в FP16. */
@@ -114,7 +151,9 @@ class Upscaler(private val context: Context) {
         val engine = prefs.engine
         val threads = prefs.threads
         val key = "$model/$engine/$threads"
+        loadSeconds = 0f
         session?.let { if (loaded == key) return it }
+        val started = System.currentTimeMillis()
         session?.close()
         session = null
         note = null
@@ -122,15 +161,17 @@ class Upscaler(private val context: Context) {
         if (engine != CPU) {
             val variants = attempts(model, engine)
             // вариант, уже сверенный с CPU в этой версии: у тяжёлых моделей эталон считается долго
-            val id = "${context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode}/$model/$engine"
-            val known = variants.getOrNull(prefs.verified(id))
+            val id = "$version/$model/$engine"
+            val index = prefs.verified(id)
+            val known = variants.getOrNull(index)
+            fun cache(name: String, variant: Int) = if (engine == NPU) compiled(name, variant) else null
             fun label(variant: Pair<String, Pair<String, Map<String, String>>>) = ENGINES[engine] +
                 (if (MIXED in variant.second.second) "+CPU" else "") + if (variant.first != model) " (INT8/16)" else " (FP16)"
             if (known != null) {
                 prefs.probing = engine
                 var s: OrtSession? = null
                 try {
-                    s = create(known.first, engine, threads, known.second.second)
+                    s = create(known.first, engine, threads, known.second.second, cache = cache(known.first, index))
                     infer(s, probe)
                     chosen = s
                     used = label(known)
@@ -142,17 +183,17 @@ class Upscaler(private val context: Context) {
             if (chosen == null) {
                 val reference = create(model, CPU, threads).use { infer(it, probe) }
                 prefs.probing = engine
-                for ((index, variant) in variants.withIndex()) {
+                for ((i, variant) in variants.withIndex()) {
                     val (name, extra) = variant
                     var s: OrtSession? = null
                     try {
-                        s = create(name, engine, threads, extra.second)
+                        s = create(name, engine, threads, extra.second, cache = cache(name, i))
                         val diff = difference(reference, infer(s, probe))
                         if (diff < 0.04f) {
                             chosen = s
                             used = label(variant)
                             note = null
-                            prefs.setVerified(id, index)
+                            prefs.setVerified(id, i)
                             break
                         }
                         note = note ?: "${ENGINES[engine]}: результат расходится с CPU на ${"%.3f".format(diff)}"
@@ -168,7 +209,29 @@ class Upscaler(private val context: Context) {
         val result = chosen ?: create(model, CPU, threads).also { used = "CPU ×$threads" }
         session = result
         loaded = key
+        loadSeconds = (System.currentTimeMillis() - started) / 1000f
         return result
+    }
+
+    /** Загружает модель заранее, чтобы первый снимок не ждал. true, если что-то пришлось грузить. */
+    fun prepare(model: String): Boolean {
+        if (loaded == "$model/${prefs.engine}/${prefs.threads}" && session != null) return false
+        // гладкая картинка с деталями: на ней же сверяется NPU с CPU, если ещё не сверялся
+        val probe = buffer()
+        for (j in 0 until TILE) for (i in 0 until TILE) {
+            val at = j * TILE + i
+            val ring = if ((i - 64) * (i - 64) + (j - 64) * (j - 64) < 900) 0.3f else 0f
+            probe.put(at, 0.2f + 0.5f * i / TILE + ring)
+            probe.put(TILE * TILE + at, 0.2f + 0.5f * j / TILE)
+            probe.put(2 * TILE * TILE + at, if ((i / 8 + j / 8) % 2 == 0) 0.35f else 0.6f)
+        }
+        open(model, probe)
+        // не вышло на синтетике: пусть настоящий снимок проверит ещё раз, а не сидит на CPU
+        if (prefs.engine != CPU && used.startsWith("CPU")) {
+            session?.close()
+            session = null
+        }
+        return true
     }
 
     private fun fill(input: FloatBuffer, px: IntArray, w: Int, h: Int, x: Int, y: Int) {
