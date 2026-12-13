@@ -58,7 +58,7 @@ def fix(name):
 
 
 for name in required + optional:
-    if name in optional and not os.path.exists(f"{d}/{name}.onnx"):
+    if (name in optional or os.environ.get("ONLY")) and not os.path.exists(f"{d}/{name}.onnx"):
         continue
     try:
         fix(name)

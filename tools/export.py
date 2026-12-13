@@ -1,4 +1,5 @@
 """Конвертирует официальные веса в ONNX (вход 1x3x128x128) и сверяет результат с PyTorch."""
+import os
 import sys
 import urllib.request
 import numpy as np
@@ -31,18 +32,29 @@ def unshuffle(input, downscale_factor):
     return torch.nn.functional.conv2d(x, kernel, stride=r, groups=c)
 
 
+def group_norm(x, m):
+    """GroupNorm обычной арифметикой: InstanceNormalization, в который его пишет экспортёр, NPU не собирает."""
+    _, c, h, w = (int(v) for v in x.shape)
+    g = m.num_groups
+    y = x.reshape(1, g, c // g * h, w)
+    y = y - y.mean(dim=[2, 3], keepdim=True)
+    y = y * torch.rsqrt((y * y).mean(dim=[2, 3], keepdim=True) + m.eps)
+    return y.reshape(1, c, h, w) * m.weight.reshape(1, c, 1, 1) + m.bias.reshape(1, c, 1, 1)
+
+
 def simplify(model):
-    """Переписывает в RealPLKSR то, что иначе превращается в ScatterND и Where, недоступные NPU."""
+    """Переписывает в RealPLKSR всё, что NPU не берёт: GroupNorm, запись в срез и repeat_interleave."""
     for m in model.modules():
+        if isinstance(m, torch.nn.GroupNorm):
+            m.forward = lambda x, m=m: group_norm(x, m)
         if type(m).__name__ == "PLKConv2d":
             m.forward = lambda x, m=m: torch.cat([m.conv(x[:, :m.idx]), x[:, m.idx:]], dim=1)
     if type(model).__name__ == "RealPLKSR":
         n = model.repeat_op.keywords["repeats"]
 
         def repeat(x):
-            # повтор каждого канала n раз свёрткой 1x1
-            c = x.shape[1]
-            return torch.nn.functional.conv2d(x, x.new_ones(c * n, 1, 1, 1), groups=c)
+            # повтор каждого канала n раз склейкой срезов
+            return torch.cat([x[:, c:c + 1] for c in range(x.shape[1]) for _ in range(n)], dim=1)
 
         model.repeat_op = repeat
 
@@ -50,7 +62,11 @@ def simplify(model):
 native_unshuffle = (torch.pixel_unshuffle, torch.nn.functional.pixel_unshuffle)
 out_dir = sys.argv[1]
 failed = []
+# для быстрой проверки можно взять только часть моделей: ONLY=a,b
+only = os.environ.get("ONLY", "").split(",") if os.environ.get("ONLY") else None
 for name, url in MODELS.items():
+    if only and name not in only:
+        continue
     try:
         path = f"models/{name}.pth"
         urllib.request.urlretrieve(url, path)
@@ -70,10 +86,9 @@ for name, url in MODELS.items():
         assert got.shape == expected.shape and diff < 0.005, f"расхождение {diff}"
         print(f"OK {name}: выход {got.shape[-1]}, расхождение {diff:.6f}", flush=True)
     except Exception as e:
-        import os
         if os.path.exists(f"{out_dir}/{name}.onnx"):
             os.remove(f"{out_dir}/{name}.onnx")
         failed.append(name)
         print(f"::warning::модель {name} не конвертирована: {type(e).__name__}: {e}", flush=True)
 # приложение покажет только те модели, что есть, но обязательные должны быть
-assert not {"x4plus", "anime6b"} & set(failed), failed
+assert not failed if only else not {"x4plus", "anime6b"} & set(failed), failed

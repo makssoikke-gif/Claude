@@ -93,5 +93,5 @@ for name in names:
         print(f"::warning::{name}: лучший результат {best:.1f} дБ, версия для NPU не включена", flush=True)
 
 # без этих двух NPU в приложении бесполезен: лучше уронить сборку, чем молча выпустить такой APK
-for name in ("general-dn50", "animevideov3"):
+for name in () if os.environ.get("ONLY") else ("general-dn50", "animevideov3"):
     assert os.path.exists(f"{d}/{name}-npu.onnx"), f"нет NPU-версии {name}"

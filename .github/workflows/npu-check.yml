@@ -1,0 +1,28 @@
+name: NPU check
+on:
+  push:
+    branches: [npu-lab]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      ONLY: animevideov3,nomosweb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          sudo apt-get install -y libc++1 libc++abi1 >/dev/null || true
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install onnx onnxruntime==1.29.0 onnxruntime-qnn==2.8.0 numpy spandrel pillow
+      - name: Convert
+        run: |
+          mkdir -p out models
+          python tools/export.py out
+          python tools/npu_fix.py out
+          python tools/quantize.py out
+      # animevideov3 здесь контрольный: на телефоне он на NPU работает
+      - name: Compile for Hexagon
+        run: python tools/npu_check.py out/animevideov3-npu.onnx out/nomosweb-npu.onnx
