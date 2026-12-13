@@ -26,7 +26,14 @@ jobs:
           test -f ~/keys/debug.keystore || keytool -genkeypair -keystore ~/keys/debug.keystore \
             -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
             -validity 10000 -dname "CN=Android Debug"
+      # модели готовятся долго и меняются редко: берём из кэша, пока не менялись скрипты
+      - uses: actions/cache@v4
+        id: models
+        with:
+          path: app/src/main/assets
+          key: models-${{ hashFiles('tools/*.py', '.github/workflows/build.yml') }}
       - name: Prepare models
+        if: steps.models.outputs.cache-hit != 'true'
         run: |
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install onnx onnxruntime numpy spandrel

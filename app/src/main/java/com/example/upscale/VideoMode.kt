@@ -113,6 +113,7 @@ class VideoMode(
     private var slop: NeuroSlop? = null
     private var highRecording = false
     @Volatile private var closed = false
+    private var closing = false
 
     private var zoom = 1f
     private var torch = false
@@ -437,7 +438,7 @@ class VideoMode(
         }
         file = null
         // высокоскоростной сеанс был только на время записи
-        if (format.high && !closed) preview?.let { target ->
+        if (format.high && !closed && !closing) preview?.let { target ->
             session?.close()
             session = null
             configure(listOf(target), false)
@@ -450,6 +451,7 @@ class VideoMode(
     }
 
     fun release() {
+        closing = true
         stop()
         closed = true
         main.removeCallbacksAndMessages(null)
