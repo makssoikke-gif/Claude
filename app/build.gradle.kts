@@ -9,8 +9,8 @@ android {
         applicationId = "com.example.upscale"
         minSdk = 29
         targetSdk = 35
-        versionCode = 16
-        versionName = "5.6"
+        versionCode = 17
+        versionName = "5.7"
         ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {

@@ -42,11 +42,19 @@ def group_norm(x, m):
     return y.reshape(1, c, h, w) * m.weight.reshape(1, c, 1, 1) + m.bias.reshape(1, c, 1, 1)
 
 
+def mish(x):
+    """Та же Mish без Softplus, которого нет на Hexagon v69: tanh(ln(1+e^x)) = (1-q*q)/(1+q*q), q = 1-sigmoid(x)."""
+    q = 1 - torch.sigmoid(x)
+    return x * (1 - q * q) / (1 + q * q)
+
+
 def simplify(model):
     """Переписывает в RealPLKSR всё, что NPU не берёт: GroupNorm, запись в срез и repeat_interleave."""
     for m in model.modules():
         if isinstance(m, torch.nn.GroupNorm):
             m.forward = lambda x, m=m: group_norm(x, m)
+        if isinstance(m, torch.nn.Mish):
+            m.forward = mish
         if type(m).__name__ == "PLKConv2d":
             m.forward = lambda x, m=m: torch.cat([m.conv(x[:, :m.idx]), x[:, m.idx:]], dim=1)
     if type(model).__name__ == "RealPLKSR":
