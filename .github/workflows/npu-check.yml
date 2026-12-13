@@ -5,24 +5,24 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
-    env:
-      ONLY: animevideov3,nomosweb
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install
+      - name: Convert
         run: |
           sudo apt-get install -y libc++1 libc++abi1 >/dev/null || true
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install onnx onnxruntime==1.29.0 onnxruntime-qnn==2.8.0 numpy spandrel pillow
-      - name: Convert
-        run: |
           mkdir -p out models
+          base=https://huggingface.co/thisismert/real-esrgan-onnx/resolve/main/onnx
+          for m in realesr-general-x4v3 realesr-general-wdn-x4v3; do
+            curl -fL --retry 3 -o models/$m.onnx $base/$m.onnx
+          done
+          python tools/blend.py models/realesr-general-x4v3.onnx models/realesr-general-wdn-x4v3.onnx out
           python tools/export.py out
           python tools/npu_fix.py out
           python tools/quantize.py out
-      # animevideov3 здесь контрольный: на телефоне он на NPU работает
       - name: Compile for Hexagon
-        run: python tools/npu_check.py out/animevideov3-npu.onnx out/nomosweb-npu.onnx
+        run: python tools/npu_check.py out/*-npu.onnx
