@@ -63,6 +63,8 @@ class SettingsActivity : Activity() {
         })
         root.addView(report)
 
+        title("Цветной шум")
+        choice(listOf("не убирать", "авто (в темноте)", "всегда"), p.chroma) { p.chroma = it }
         toggle("Сохранять и оригинал", p.keepOriginal) { p.keepOriginal = it }
         toggle("Полный сенсор в режиме AI Фото (в Ultra HD всегда)", p.fullRes) { p.fullRes = it }
         toggle("Сетка", p.grid) { p.grid = it }

@@ -93,6 +93,7 @@ object Processor {
         // настройка задаёт только верхний предел: выше реального разрешения не поднимаемся
         val side = if (realSide > 0) minOf(prefs.side, maxOf(realSide, 64)) else prefs.side
         val look = Look(prefs)
+        val chroma = prefs.chroma
         val name = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         pending++
         error = null
@@ -111,7 +112,7 @@ object Processor {
             }
             ai.execute {
                 try {
-                    val input = decode(jpeg, crop, side, aspect)
+                    val input = denoise(decode(jpeg, crop, side, aspect), Chroma.strength(chroma, iso(jpeg)))
                     val u = engine(app)
                     val start = System.currentTimeMillis()
                     val inputSize = "${input.width}×${input.height}"
@@ -145,6 +146,7 @@ object Processor {
         val prefs = Prefs(app)
         val model = prefs.modelFile
         val cap = prefs.side
+        val chroma = prefs.chroma
         val look = Look(prefs)
         val name = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         pending++
@@ -160,7 +162,7 @@ object Processor {
                     }
                     update { last = uri }
                 }
-                val fused = look.apply(fuse(jpegs, crop, aspect))
+                val fused = look.apply(denoise(fuse(jpegs, crop, aspect), Chroma.strength(chroma, iso(jpegs[0]))))
                 var result = fused
                 var how = "серия ${jpegs.size}"
                 if (useAi) {
@@ -235,13 +237,17 @@ object Processor {
     /** Режим без AI: только кроп и сохранение. */
     fun savePlain(context: Context, jpeg: ByteArray, crop: Float, aspect: Float = 0f) {
         val app = context.applicationContext
-        val look = Look(Prefs(app))
+        val prefs = Prefs(app)
+        val look = Look(prefs)
+        val chroma = prefs.chroma
         val name = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         io.execute {
             try {
                 val uri = save(app, "$name.jpg") { out ->
-                    if (crop <= 1.01f && aspect == 0f && !look.active) out.write(jpeg)
-                    else look.apply(decode(jpeg, crop, if (look.active) 6144 else 8192, aspect))
+                    // 200 Мп не уменьшаем ради чистки: разрешение там важнее
+                    val strength = if (fits(jpeg, crop)) Chroma.strength(chroma, iso(jpeg)) else null
+                    if (crop <= 1.01f && aspect == 0f && !look.active && strength == null) out.write(jpeg)
+                    else look.apply(denoise(decode(jpeg, crop, if (look.active) 6144 else 8192, aspect), strength))
                         .compress(Bitmap.CompressFormat.JPEG, 97, out)
                 }
                 update { last = uri }
@@ -249,6 +255,32 @@ object Processor {
                 update { error = "Не удалось сохранить: ${e.message}" }
             }
         }
+    }
+
+    private fun iso(jpeg: ByteArray) =
+        ExifInterface(ByteArrayInputStream(jpeg)).getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS, 0)
+
+    /** Убирает цветной шум, по возможности прямо в этом же bitmap. */
+    private fun denoise(bitmap: Bitmap, strength: Chroma.Strength?): Bitmap {
+        if (strength == null) return bitmap
+        return try {
+            val out = if (bitmap.isMutable) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, true)
+            val w = out.width
+            Chroma.clean(w, out.height, strength,
+                { y0, rows, pixels -> out.getPixels(pixels, 0, w, 0, y0, w, rows) },
+                { y0, rows, pixels -> out.setPixels(pixels, 0, w, 0, y0, w, rows) })
+            out
+        } catch (e: OutOfMemoryError) {
+            // лучше шумный снимок, чем никакого
+            bitmap
+        }
+    }
+
+    /** Кадр целиком без уменьшения помещается в предел декодера. */
+    private fun fits(jpeg: ByteArray, crop: Float): Boolean {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+        return maxOf(bounds.outWidth, bounds.outHeight) / crop <= 8192
     }
 
     /** Центральный кроп, поворот по EXIF и уменьшение до maxSide. */

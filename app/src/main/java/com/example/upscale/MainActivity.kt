@@ -346,7 +346,11 @@ class MainActivity : Activity() {
         tile(second, "±", "экспозиция", manualExposure || ev != 0) { toggleMenu(); openPanel = 1; showPanel() }
         tile(second, "◐", "цвет", prefs.colorMode != 0) { toggleMenu(); openPanel = 2; showPanel() }
         tile(second, if (prefs.sound) "вкл" else "выкл", "звук", prefs.sound) { prefs.sound = !prefs.sound; refresh() }
-        tile(row(), "⚙", "все настройки", false) { toggleMenu(); startActivity(Intent(this, SettingsActivity::class.java)) }
+        val third = row()
+        tile(third, listOf("выкл", "авто", "вкл")[prefs.chroma], "цветной шум", prefs.chroma != 0) {
+            prefs.chroma = (prefs.chroma + 1) % 3; refresh()
+        }
+        tile(third, "⚙", "все настройки", false) { toggleMenu(); startActivity(Intent(this, SettingsActivity::class.java)) }
     }
 
     private fun choices(items: List<String>, selected: Int, pick: (Int) -> Unit) {
