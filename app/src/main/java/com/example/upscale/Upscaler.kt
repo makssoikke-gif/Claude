@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.system.Os
 import java.io.File
+import org.json.JSONArray
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -17,6 +18,9 @@ import kotlin.math.abs
 private const val TILE = 128
 private const val PAD = 10
 private const val CORE = TILE - 2 * PAD
+
+/** Метка варианта, где неподдержанные NPU узлы досчитывает CPU. В параметры QNN не передаётся. */
+private const val MIXED = "mixed"
 
 const val CPU = 0
 const val GPU = 1
@@ -46,7 +50,8 @@ class Upscaler(private val context: Context) {
         return file.absolutePath
     }
 
-    private fun create(name: String, engine: Int, threads: Int, extra: Map<String, String> = emptyMap()): OrtSession {
+    private fun create(name: String, engine: Int, threads: Int, extra: Map<String, String> = emptyMap(),
+        profile: String? = null): OrtSession {
         val path = extract(name)
         return OrtSession.SessionOptions().use { o ->
             o.setIntraOpNumThreads(threads)
@@ -57,12 +62,13 @@ class Upscaler(private val context: Context) {
                 if (engine == NPU) {
                     // по умолчанию FP16 включён; сжатой модели он не нужен, а чип может его не уметь
                     options["enable_htp_fp16_precision"] = if (name.endsWith("-npu.onnx")) "0" else "1"
-                    options.putAll(extra)
+                    options.putAll(extra - MIXED)
                 }
                 o.addQnn(options)
                 // без тихого отката: иначе «NPU» мог бы на деле считаться на CPU
-                o.addConfigEntry("session.disable_cpu_ep_fallback", "1")
+                if (MIXED !in extra) o.addConfigEntry("session.disable_cpu_ep_fallback", "1")
             }
+            if (profile != null) o.enableProfiling(profile)
             env.createSession(path, o)
         }
     }
@@ -81,6 +87,8 @@ class Upscaler(private val context: Context) {
             " без режима мощности" to emptyMap(),
             " v69" to mapOf("htp_arch" to "69"),
             " v69, SoC 36" to mapOf("htp_arch" to "69", "soc_model" to "36"),
+            // последним: часть узлов на CPU, в интерфейсе это видно как NPU+CPU
+            " + CPU" to mapOf(MIXED to "1"),
         ) else listOf("" to emptyMap())
         variants.map { name to it }
     }
@@ -116,7 +124,8 @@ class Upscaler(private val context: Context) {
             // вариант, уже сверенный с CPU в этой версии: у тяжёлых моделей эталон считается долго
             val id = "${context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode}/$model/$engine"
             val known = variants.getOrNull(prefs.verified(id))
-            fun label(name: String) = ENGINES[engine] + if (name != model) " (INT8/16)" else " (FP16)"
+            fun label(variant: Pair<String, Pair<String, Map<String, String>>>) = ENGINES[engine] +
+                (if (MIXED in variant.second.second) "+CPU" else "") + if (variant.first != model) " (INT8/16)" else " (FP16)"
             if (known != null) {
                 prefs.probing = engine
                 var s: OrtSession? = null
@@ -124,7 +133,7 @@ class Upscaler(private val context: Context) {
                     s = create(known.first, engine, threads, known.second.second)
                     infer(s, probe)
                     chosen = s
-                    used = label(known.first)
+                    used = label(known)
                 } catch (e: Throwable) {
                     s?.close()
                 }
@@ -141,7 +150,7 @@ class Upscaler(private val context: Context) {
                         val diff = difference(reference, infer(s, probe))
                         if (diff < 0.04f) {
                             chosen = s
-                            used = label(name)
+                            used = label(variant)
                             note = null
                             prefs.setVerified(id, index)
                             break
@@ -230,6 +239,25 @@ class Upscaler(private val context: Context) {
         }
     }
 
+    /** Прогоняет плитку с профилировщиком и считает, какие узлы достались CPU. */
+    private fun placement(name: String, input: FloatBuffer, report: (String) -> Unit) {
+        val prefix = File(context.cacheDir, "profile").absolutePath
+        val file = create(name, NPU, 4, mapOf(MIXED to "1"), prefix).use { s ->
+            infer(s, input)
+            File(s.endProfiling())
+        }
+        val events = JSONArray(file.readText())
+        file.delete()
+        val nodes = (0 until events.length()).map { events.getJSONObject(it) }
+            .filter { it.optString("cat") == "Node" && it.optString("name").endsWith("_kernel_time") }
+        val (cpu, other) = nodes.partition { it.optJSONObject("args")?.optString("provider") == "CPUExecutionProvider" }
+        report("на NPU частей графа: ${other.size}, узлов на CPU: ${cpu.size}, " +
+            "время на CPU: ${cpu.sumOf { it.optLong("dur") } / 1000} мс")
+        for ((op, list) in cpu.groupBy { it.optJSONObject("args")?.optString("op_name").orEmpty() }) {
+            report("$op ×${list.size}: " + list.take(3).joinToString { it.optString("name").removeSuffix("_kernel_time") })
+        }
+    }
+
     /** Замер одной плитки на всех вариантах для выбранной модели. */
     fun benchmark(model: String, report: (String) -> Unit) {
         session?.close()
@@ -272,6 +300,18 @@ class Upscaler(private val context: Context) {
             }
         }
         report("\nРасхождение больше 0.040 означает брак, такой вариант не используется.")
+        val quantized = candidates(model, NPU).first()
+        if (quantized != model) {
+            report("\n--- Какие узлы не берёт NPU ---")
+            try {
+                prefs.probing = NPU
+                placement(quantized, input, report)
+            } catch (e: Throwable) {
+                report("не удалось выяснить: ${e.message?.take(900)}")
+            } finally {
+                prefs.probing = CPU
+            }
+        }
         npuCheck(report)
     }
 }
