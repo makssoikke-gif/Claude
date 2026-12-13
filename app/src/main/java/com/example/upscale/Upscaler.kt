@@ -146,11 +146,11 @@ class Upscaler(private val context: Context) {
                             prefs.setVerified(id, index)
                             break
                         }
-                        note = "${ENGINES[engine]}: результат расходится с CPU на ${"%.3f".format(diff)}"
+                        note = note ?: "${ENGINES[engine]}: результат расходится с CPU на ${"%.3f".format(diff)}"
                         s.close()
                     } catch (e: Throwable) {
                         s?.close()
-                        note = "${ENGINES[engine]}: ${e.message?.take(300)}"
+                        note = note ?: "${ENGINES[engine]}: ${e.message?.take(300)}"
                     }
                 }
                 prefs.probing = CPU

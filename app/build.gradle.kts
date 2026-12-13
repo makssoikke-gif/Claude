@@ -9,8 +9,8 @@ android {
         applicationId = "com.example.upscale"
         minSdk = 29
         targetSdk = 35
-        versionCode = 14
-        versionName = "5.4"
+        versionCode = 15
+        versionName = "5.5"
         ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {
@@ -28,5 +28,7 @@ android {
     packaging { jniLibs { useLegacyPackaging = true } }
 }
 dependencies {
-    implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.22.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0")
+    // библиотеки Qualcomm той же версии, на которой модели проверяются в CI (tools/npu_check.py)
+    implementation("com.qualcomm.qti:qnn-runtime:2.52.0")
 }
