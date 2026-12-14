@@ -77,13 +77,20 @@ try:
     if not qnn_preprocess_model(final, prep):
         prep = final
     name = onnx.load(prep).graph.input[0].name
-    config = get_qnn_qdq_config(prep, Reader(name), activation_type=QuantType.QUInt16, weight_type=QuantType.QUInt8)
-    quantize(prep, trial, config)
-    score = similarity(final, trial, samples[::4])
-    print(f"QUANT: корреляция {score:.5f}", flush=True)
-    if score > 0.97:
-        os.replace(trial, f"{out}/depth-npu.onnx")
-    else:
+    best = 0.0
+    # сначала обычное сжатие, затем по каналам: оно точнее для трансформера
+    for per_channel in (False, True):
+        config = get_qnn_qdq_config(prep, Reader(name), activation_type=QuantType.QUInt16,
+                                    weight_type=QuantType.QUInt8, per_channel=per_channel)
+        quantize(prep, trial, config)
+        score = similarity(final, trial, samples[::4])
+        print(f"QUANT per_channel={per_channel}: корреляция {score:.5f}", flush=True)
+        if score > best and score > 0.97:
+            best = score
+            os.replace(trial, f"{out}/depth-npu.onnx")
+        if best > 0.99:
+            break
+    if not best:
         print("::warning::квантованная копия неточная, не включена", flush=True)
 except Exception as e:
     print(f"::warning::квантование не удалось: {type(e).__name__}: {str(e)[:300]}", flush=True)
