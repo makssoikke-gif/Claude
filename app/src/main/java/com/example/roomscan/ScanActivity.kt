@@ -72,7 +72,6 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     private var previousTime = 0L
     private var tooFast = false
     private var lastStatus = 0L
-    private val poses = ArrayDeque<Pair<Long, Pose>>()
     private var depthFrames = 0
     private var trustedPercent = 0
     private var depthState = "ждём"
@@ -223,7 +222,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         status.text = "Строю модель, подождите…"
         worker.execute {
             try {
-                var mesh = Mesher.build(volume, minPieceTriangles = if (settings.mini) 300 else 150)
+                var mesh = Mesher.build(volume, minPieceTriangles = if (settings.mini) 300 else 400, smoothing = if (settings.mini) 4 else 8)
                 if (settings.mini && settings.removeTable) mesh = mesh.withoutBelow(mesh.floorY + 0.008f)
                 check(mesh.triangleCount > 0) { "слишком мало данных" }
                 val file = File(filesDir, "scan_${System.currentTimeMillis()}.mesh")
@@ -335,10 +334,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     private fun capture(frame: Frame, camera: Camera, origin: Pose) {
-        // карта глубины приходит с опозданием, поэтому помним, где камера была недавно
         val current = origin.inverse().compose(camera.pose)
-        poses.addLast(frame.timestamp to current)
-        while (poses.size > 90) poses.removeFirst()
         if (saving) return
         // снимки для текстур только когда телефон движется плавно, иначе они смазаны
         if (speed < 0.35f && turn < 0.6f && (!settings.mini || volume.box != null)) {
@@ -349,11 +345,8 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             frame.acquireRawDepthImage16Bits().use { depth ->
                 if (depth.timestamp == lastDepthTime) return
                 lastDepthTime = depth.timestamp
-                val (time, pose) = poses.minByOrNull { abs(it.first - depth.timestamp) } ?: return
-                if (abs(time - depth.timestamp) > 100_000_000L) {
-                    depthState = "кадр устарел"
-                    return
-                }
+                // ARCore сам переносит глубину на текущий кадр, поэтому положение камеры берём текущее
+                val pose = current
                 if (movedTooFast(pose, depth.timestamp)) return
                 frame.acquireRawDepthConfidenceImage().use { confidence ->
                     frame.acquireCameraImage().use { image ->

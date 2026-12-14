@@ -1,5 +1,6 @@
 package com.example.roomscan
 
+import com.example.roomscan.core.DepthFilter
 import com.example.roomscan.core.DepthFrame
 import com.example.roomscan.core.Fusion
 import com.example.roomscan.core.Glb
@@ -206,5 +207,20 @@ class CoreTest {
         assertTrue("вверх $up из $total", total > 1000 && up > total * 0.95)
         // пол вырезан целиком
         assertEquals(0, small.withoutBelow(-1.3f).triangleCount)
+    }
+
+    @Test
+    fun flyingPixelsAreDropped() {
+        val clean = frame(0f, 0f)
+        val depth = clean.depthMm.copyOf()
+        val at = 45 * clean.width + 80
+        depth[at] = (depth[at] / 2).toShort()
+        val noisy = DepthFrame(
+            clean.width, clean.height, depth, clean.confidence, clean.fx, clean.fy, clean.cx, clean.cy,
+            clean.pose, clean.color, clean.colorWidth, clean.colorHeight,
+        )
+        val filtered = DepthFilter.removeFlying(noisy)
+        assertEquals(0, filtered.confidence[at].toInt())
+        assertTrue(filtered.confidence.count { it.toInt() == 0 } < 20)
     }
 }

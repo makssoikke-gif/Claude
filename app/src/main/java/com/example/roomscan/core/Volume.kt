@@ -81,7 +81,8 @@ class Volume(
         return abs(x - b[0]) <= half && abs(y - b[1]) <= half && abs(z - b[2]) <= half
     }
 
-    fun integrate(frame: DepthFrame) {
+    fun integrate(raw: DepthFrame) {
+        val frame = DepthFilter.removeFlying(raw)
         allocate(frame)
         val visible = blocks.values.filter { isVisible(it, frame) }
         visible.parallelStream().forEach { update(it, frame) }
@@ -172,6 +173,8 @@ class Volume(
             val value = min(1f, sdf / trunc)
             val w = conf / 255f / max(1f, d * d * 0.5f)
             val old = b.weight[index]
+            // догадка нейросети не спорит с тем, что уже много раз измерено: иначе стены пухнут
+            if (conf == Fusion.NET_CONFIDENCE && old > SETTLED && abs(value - b.tsdf[index]) > 0.5f) continue
             b.tsdf[index] = (b.tsdf[index] * old + value * w) / (old + w)
             // потолок веса: новые проходы продолжают уточнять поверхность
             b.weight[index] = min(MAX_WEIGHT, old + w)
@@ -234,6 +237,7 @@ class Volume(
         const val MIN_CONFIDENCE = 40
         const val MAX_WEIGHT = 40f
         const val POINT_WEIGHT = 0.25f
+        private const val SETTLED = 2f
 
         fun key(x: Int, y: Int, z: Int): Long =
             ((x + OFFSET).toLong() shl 42) or ((y + OFFSET).toLong() shl 21) or (z + OFFSET).toLong()

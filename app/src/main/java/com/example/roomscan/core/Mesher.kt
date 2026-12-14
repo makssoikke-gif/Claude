@@ -20,7 +20,7 @@ object Mesher {
         }
     }
 
-    fun build(volume: Volume, minWeight: Float = 0.5f, minPieceTriangles: Int = 150): Mesh {
+    fun build(volume: Volume, minWeight: Float = 0.7f, minPieceTriangles: Int = 400, smoothing: Int = 8): Mesh {
         val positions = FloatList()
         val colors = IntList()
         val indices = IntList()
@@ -42,8 +42,10 @@ object Mesher {
             val d = vertex(cells[9], cells[10], cells[11])
             for (i in intArrayOf(a, b, c, a, c, d)) indices.add(i)
         }
+        val smooth = positions.data.copyOf(positions.size)
+        smooth(smooth, indices.data, indices.size, smoothing)
         return removeSmallPieces(
-            positions.data.copyOf(positions.size),
+            smooth,
             colors.data.copyOf(colors.size),
             indices.data.copyOf(indices.size),
             minPieceTriangles,
@@ -174,6 +176,31 @@ object Mesher {
             }
         }
         return out.data.copyOf(out.size)
+    }
+
+    /** Сглаживание Таубина: убирает рябь и, в отличие от простого усреднения, не сжимает модель. */
+    private fun smooth(pos: FloatArray, idx: IntArray, size: Int, iterations: Int) {
+        val sum = FloatArray(pos.size)
+        val count = IntArray(pos.size / 3)
+        repeat(iterations * 2) { step ->
+            sum.fill(0f)
+            count.fill(0)
+            for (t in 0 until size step 3) for (i in 0..2) {
+                val a = idx[t + i]
+                val b = idx[t + (i + 1) % 3]
+                for (c in 0..2) {
+                    sum[a * 3 + c] += pos[b * 3 + c]
+                    sum[b * 3 + c] += pos[a * 3 + c]
+                }
+                count[a]++
+                count[b]++
+            }
+            val factor = if (step % 2 == 0) 0.5f else -0.53f
+            for (v in count.indices) {
+                if (count[v] == 0) continue
+                for (c in 0..2) pos[v * 3 + c] += factor * (sum[v * 3 + c] / count[v] - pos[v * 3 + c])
+            }
+        }
     }
 
     /** Выбрасывает мелкие висящие куски - это почти всегда шум глубины. */
