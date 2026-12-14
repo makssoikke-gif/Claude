@@ -2,13 +2,16 @@ package com.example.roomscan
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
+import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -66,7 +69,8 @@ class ViewerActivity : Activity(), GLSurfaceView.Renderer {
     private var lastMidY = 0f
 
     private var program = 0
-    private val buffers = IntArray(4)
+    private val buffers = IntArray(5)
+    private var textures = IntArray(0)
     private var uploaded: Mesh? = null
     private var width = 1
     private var height = 1
@@ -108,7 +112,7 @@ class ViewerActivity : Activity(), GLSurfaceView.Renderer {
             try {
                 val loaded = File(filesDir, name).inputStream().buffered().use { Mesh.load(it) }
                 loaded.normals
-                val map = WalkMap(loaded)
+                val map = if (loaded.mini) null else WalkMap(loaded)
                 val low = floatArrayOf(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE)
                 val high = floatArrayOf(-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
                 for (i in loaded.positions.indices) {
@@ -118,7 +122,9 @@ class ViewerActivity : Activity(), GLSurfaceView.Renderer {
                 }
                 runOnUiThread {
                     for (c in 0..2) target[c] = (low[c] + high[c]) / 2
-                    fitDistance = max(2f, hypot(high[0] - low[0], high[2] - low[2]) * 1.7f)
+                    val size = hypot(hypot(high[0] - low[0], high[2] - low[2]), high[1] - low[1])
+                    fitDistance = if (loaded.mini) max(0.25f, size * 1.8f) else max(2f, size * 1.6f)
+                    if (loaded.mini) modeButton.visibility = View.GONE
                     distance = fitDistance
                     walkMap = map
                     mesh = loaded
@@ -160,7 +166,7 @@ class ViewerActivity : Activity(), GLSurfaceView.Renderer {
             val midX = (e.getX(0) + e.getX(1)) / 2
             val midY = (e.getY(0) + e.getY(1)) / 2
             if (e.actionMasked == MotionEvent.ACTION_MOVE && lastSpan > 0f && span > 0f) {
-                distance = (distance * lastSpan / span).coerceIn(0.5f, fitDistance * 3)
+                distance = (distance * lastSpan / span).coerceIn(fitDistance * 0.12f, fitDistance * 3)
                 val k = distance / height * 1.1f
                 val dx = (midX - lastMidX) * k
                 val dy = (midY - lastMidY) * k
@@ -249,7 +255,9 @@ class ViewerActivity : Activity(), GLSurfaceView.Renderer {
             val message = try {
                 // читаем с диска: после выбора файла модель в памяти могла ещё не загрузиться
                 val model = mesh ?: File(app.filesDir, name).inputStream().buffered().use { Mesh.load(it) }
-                app.contentResolver.openOutputStream(uri, "w")!!.buffered().use { Glb.write(model, it) }
+                val file = File(app.filesDir, name)
+                val pages = List(model.pageCount) { Names.texture(file, it).readBytes() }
+                app.contentResolver.openOutputStream(uri, "w")!!.buffered().use { Glb.write(model, it, pages) }
                 "Сохранено. В Blender: File → Import → glTF 2.0"
             } catch (e: Throwable) {
                 "Ошибка экспорта: ${e.message}"
@@ -272,15 +280,22 @@ class ViewerActivity : Activity(), GLSurfaceView.Renderer {
         uploaded = null
         program = Gl.program(
             """attribute vec3 position; attribute vec3 normal; attribute vec4 color;
-               uniform mat4 mvp; uniform float colored; varying vec3 shade;
+               attribute vec2 uv; uniform mat4 mvp; uniform float colored; uniform mediump float textured;
+               varying vec3 shade; varying vec2 at;
                void main() {
+                 at = uv;
                  gl_Position = mvp * vec4(position, 1.0);
                  float light = abs(dot(normal, normalize(vec3(0.3, 0.9, 0.45))));
-                 shade = colored > 0.5 ? color.rgb * (0.85 + 0.15 * light) : vec3(0.25 + 0.65 * light);
+                 if (textured > 0.5) shade = vec3(1.0);
+                 else shade = colored > 0.5 ? color.rgb * (0.85 + 0.15 * light) : vec3(0.25 + 0.65 * light);
                }""",
-            "precision mediump float; varying vec3 shade; void main() { gl_FragColor = vec4(shade, 1.0); }",
+            """precision mediump float; varying vec3 shade; varying highp vec2 at;
+               uniform sampler2D page; uniform float textured;
+               void main() {
+                 gl_FragColor = textured > 0.5 ? texture2D(page, at) : vec4(shade, 1.0);
+               }""",
         )
-        GLES30.glGenBuffers(4, buffers, 0)
+        GLES30.glGenBuffers(5, buffers, 0)
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -303,6 +318,25 @@ class ViewerActivity : Activity(), GLSurfaceView.Renderer {
             for (c in m.colors) data.put((c shr 16).toByte()).put((c shr 8).toByte()).put(c.toByte()).put(-1)
         }
         fill(GLES30.GL_ELEMENT_ARRAY_BUFFER, buffers[3], m.indices.size * 4) { it.asIntBuffer().put(m.indices) }
+        fill(GLES30.GL_ARRAY_BUFFER, buffers[4], m.uvs.size * 4) { it.asFloatBuffer().put(m.uvs) }
+
+        textures = IntArray(m.pageCount)
+        GLES30.glGenTextures(textures.size, textures, 0)
+        val file = File(filesDir, intent.getStringExtra(EXTRA_FILE)!!)
+        for (page in textures.indices) {
+            val bitmap = BitmapFactory.decodeFile(Names.texture(file, page).path)
+            if (bitmap == null) {
+                textures[page] = 0
+                continue
+            }
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures[page])
+            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
+            bitmap.recycle()
+            GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        }
         uploaded = m
     }
 
@@ -336,7 +370,7 @@ class ViewerActivity : Activity(), GLSurfaceView.Renderer {
             )
             GLES30.glDisable(GLES30.GL_CULL_FACE)
         } else {
-            Matrix.perspectiveM(projection, 0, 45f, aspect, 0.1f, 200f)
+            Matrix.perspectiveM(projection, 0, 45f, aspect, if (m.mini) 0.01f else 0.1f, 200f)
             Matrix.setLookAtM(
                 view, 0,
                 target[0] + distance * cos(pitch) * sin(yaw),
@@ -353,17 +387,26 @@ class ViewerActivity : Activity(), GLSurfaceView.Renderer {
         GLES30.glUseProgram(program)
         GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(program, "mvp"), 1, false, mvp, 0)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "colored"), if (colored) 1f else 0f)
-        val names = arrayOf("position", "normal", "color")
-        for (i in 0..2) {
+        val names = arrayOf("position", "normal", "color", "uv")
+        val sizes = intArrayOf(3, 3, 4, 2)
+        val sources = intArrayOf(buffers[0], buffers[1], buffers[2], buffers[4])
+        for (i in names.indices) {
             val location = GLES30.glGetAttribLocation(program, names[i])
             if (location < 0) continue
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, buffers[i])
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, sources[i])
             GLES30.glEnableVertexAttribArray(location)
             if (i == 2) GLES30.glVertexAttribPointer(location, 4, GLES30.GL_UNSIGNED_BYTE, true, 0, 0)
-            else GLES30.glVertexAttribPointer(location, 3, GLES30.GL_FLOAT, false, 0, 0)
+            else GLES30.glVertexAttribPointer(location, sizes[i], GLES30.GL_FLOAT, false, 0, 0)
         }
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, buffers[3])
-        GLES30.glDrawElements(GLES30.GL_TRIANGLES, m.indices.size, GLES30.GL_UNSIGNED_INT, 0)
+        val textured = GLES30.glGetUniformLocation(program, "textured")
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        for (group in m.groups) {
+            val texture = if (group.page >= 0 && colored) textures.getOrElse(group.page) { 0 } else 0
+            GLES30.glUniform1f(textured, if (texture != 0) 1f else 0f)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, group.count, GLES30.GL_UNSIGNED_INT, group.start * 4)
+        }
     }
 
     companion object {

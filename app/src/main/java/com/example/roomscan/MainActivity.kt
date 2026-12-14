@@ -25,10 +25,16 @@ class MainActivity : Activity() {
         }
         root.addView(text("Room Scan", 28f))
         root.addView(text("Ходите медленно и смотрите на предметы с разных сторон. Нужен хороший свет.", 14f))
-        root.addView(button("Новое сканирование") { startActivity(Intent(this, ScanActivity::class.java)) })
+        root.addView(button("Скан комнаты") { setup(mini = false) })
+        root.addView(button("Мини-скан (предмет)") { setup(mini = true) },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         root.addView(text("Мои сканы (долгое нажатие - переименовать)", 18f))
         root.addView(ScrollView(this).apply { addView(list) })
         setContentView(root)
+    }
+
+    private fun setup(mini: Boolean) {
+        startActivity(Intent(this, SetupActivity::class.java).putExtra(ScanSettings.MINI, mini))
     }
 
     override fun onResume() {
@@ -40,7 +46,7 @@ class MainActivity : Activity() {
     }
 
     private fun item(file: File) = button(
-        Names.title(file) + " · %.1f МБ".format(file.length() / 1048576f)
+        Names.title(file) + " · %.1f МБ".format(Names.files(file).sumOf { it.length() } / 1048576f)
     ) {
         startActivity(Intent(this, ViewerActivity::class.java).putExtra(ViewerActivity.EXTRA_FILE, file.name))
     }.apply {

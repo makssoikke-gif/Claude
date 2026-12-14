@@ -23,6 +23,7 @@ import com.example.roomscan.core.Volume
 import com.google.ar.core.Anchor
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
+import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
@@ -40,23 +41,23 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.acos
 import kotlin.math.abs
 import kotlin.math.min
-import kotlin.concurrent.thread
 
 class ScanActivity : Activity(), GLSurfaceView.Renderer {
     private lateinit var surface: GLSurfaceView
     private lateinit var status: TextView
     private val renderer = ScanRenderer()
-    private val volume = Volume()
+    private lateinit var settings: ScanSettings
+    private lateinit var volume: Volume
+    private var keyframes: Keyframes? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
-    @Volatile private var net: DepthNet? = null
-    @Volatile private var netState = "загружается…"
-    @Volatile private var useNet = true
-    @Volatile private var destroyed = false
+    private var useNet = true
+    @Volatile private var netState = ""
+    @Volatile private var aimed = true
+    @Volatile private var view = VIEW_POINTS
 
     @Volatile private var session: Session? = null
     @Volatile private var scanning = false
-    @Volatile private var showPoints = true
     private var installRequested = false
     private var saving = false
     private var viewportWidth = 1
@@ -65,6 +66,8 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     // только поток отрисовки
     private var anchor: Anchor? = null
     private var lastDepthTime = 0L
+    private var speed = 0f
+    private var turn = 0f
     private var previousPose: Pose? = null
     private var previousTime = 0L
     private var tooFast = false
@@ -77,6 +80,11 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        settings = ScanSettings.from(intent)
+        useNet = settings.neural
+        netState = NetHolder.net?.name ?: "не загружена"
+        volume = settings.volume()
+        keyframes = if (settings.texture == 0) null else Keyframes(File(cacheDir, "keys"), settings)
         surface = GLSurfaceView(this).apply {
             preserveEGLContextOnPause = true
             setEGLContextClientVersion(3)
@@ -96,40 +104,29 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             scanning = !scanning
             start.text = if (scanning) "❚❚ Пауза" else "● Старт"
         }
-        val points = button("Точки") { showPoints = !showPoints }
-        val done = button("✓ Готово") { finishScan() }
-        lateinit var neural: android.widget.Button
-        neural = button("Нейросеть: вкл") {
-            useNet = !useNet
-            neural.text = if (useNet) "Нейросеть: вкл" else "Нейросеть: выкл"
+        lateinit var look: android.widget.Button
+        look = button("Вид: точки") {
+            view = (view + 1) % 3
+            look.text = "Вид: " + arrayOf("точки", "меш", "чисто")[view]
+            volume.meshWanted = view == VIEW_MESH
+            if (view == VIEW_MESH && !saving) worker.execute { volume.refreshPreview() }
         }
+        val done = button("✓ Готово") { finishScan() }
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(20))
-            addView(buttonRow(neural))
-            addView(buttonRow(start, points, done))
+            addView(buttonRow(start, look, done))
         }
         setContentView(FrameLayout(this).apply {
             addView(surface)
             addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            if (settings.mini) addView(TextView(this@ScanActivity).apply {
+                text = "+"
+                textSize = 36f
+                setTextColor(0xCCFFFFFF.toInt())
+            }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         })
-        loadNet()
-    }
-
-    /** Первая загрузка на NPU может идти минуту, поэтому в отдельном потоке: скан идёт и без сети. */
-    private fun loadNet() {
-        val app = applicationContext
-        thread {
-            try {
-                val loaded = DepthNet.open(app) { netState = it }
-                synchronized(this) {
-                    if (destroyed) loaded.close() else net = loaded
-                }
-            } catch (e: Throwable) {
-                netState = "не загрузилась: ${e.message?.take(80)}"
-            }
-        }
     }
 
     override fun onResume() {
@@ -158,6 +155,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
                     planeFindingMode = Config.PlaneFindingMode.DISABLED
                     lightEstimationMode = Config.LightEstimationMode.DISABLED
                 })
+                chooseCamera(created)
                 session = created
             }
             session?.resume()
@@ -175,13 +173,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
 
     override fun onDestroy() {
         super.onDestroy()
-        synchronized(this) {
-            destroyed = true
-            val old = net
-            net = null
-            // закрываем после последнего кадра, в том же потоке, где сеть считает
-            if (old != null) worker.execute { old.close() }
-        }
+        keyframes?.close()
         worker.shutdown()
         session?.close()
         session = null
@@ -205,6 +197,16 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             .show()
     }
 
+    /** Для чётких текстур берём у камеры кадр побольше, чем стандартные 640x480. */
+    private fun chooseCamera(session: Session) {
+        val width = settings.imageWidth
+        if (width == 0) return
+        val configs = session.getSupportedCameraConfigs(CameraConfigFilter(session))
+        val best = configs.filter { it.imageSize.width <= width }
+            .maxWithOrNull(compareBy({ it.imageSize.width * it.imageSize.height }, { -it.fpsRange.upper }))
+        if (best != null) session.cameraConfig = best
+    }
+
     private fun fail(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         finish()
@@ -221,11 +223,28 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         status.text = "Строю модель, подождите…"
         worker.execute {
             try {
-                val mesh = Mesher.build(volume)
+                var mesh = Mesher.build(volume, minPieceTriangles = if (settings.mini) 300 else 150)
+                if (settings.mini && settings.removeTable) mesh = mesh.withoutBelow(mesh.floorY + 0.008f)
                 check(mesh.triangleCount > 0) { "слишком мало данных" }
                 val file = File(filesDir, "scan_${System.currentTimeMillis()}.mesh")
+                // сначала сохраняем без текстур: если на них не хватит памяти, скан не пропадёт
                 file.outputStream().buffered().use { mesh.save(it) }
+                val keys = keyframes?.finish().orEmpty()
+                var warning: String? = null
+                if (keys.isNotEmpty()) {
+                    // объём больше не нужен, а память под текстуры нужна
+                    volume.blocks.clear()
+                    volume.points.clear()
+                    volume.meshes.clear()
+                    try {
+                        TextureBaker.bake(mesh, keys, file, settings) { report(it, force = true) }
+                    } catch (e: Throwable) {
+                        warning = "Текстуры не получились (${e.javaClass.simpleName}), модель сохранена с цветом"
+                        file.outputStream().buffered().use { mesh.save(it) }
+                    }
+                }
                 runOnUiThread {
+                    warning?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
                     if (isDestroyed) return@runOnUiThread
                     startActivity(Intent(this, ViewerActivity::class.java).putExtra(ViewerActivity.EXTRA_FILE, file.name))
                     finish()
@@ -268,28 +287,34 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
                 .also { anchor = it }
             if (origin.trackingState != TrackingState.TRACKING) return
             if (scanning) capture(frame, camera, origin.pose)
-            if (showPoints) {
-                val view = FloatArray(16)
+            // во время сохранения объём освобождается, рисовать его уже нечего
+            if (!saving) {
+                val matrix = FloatArray(16)
                 val projection = FloatArray(16)
                 val model = FloatArray(16)
-                camera.getViewMatrix(view, 0)
-                camera.getProjectionMatrix(projection, 0, 0.1f, 30f)
+                camera.getViewMatrix(matrix, 0)
+                camera.getProjectionMatrix(projection, 0, 0.05f, 30f)
                 origin.pose.toMatrix(model, 0)
-                renderer.drawPoints(volume.points, view, projection, model, viewportHeight)
+                val mvp = renderer.matrix(matrix, projection, model)
+                if (view == VIEW_POINTS) renderer.drawPoints(volume.points, mvp, viewportHeight)
+                if (view == VIEW_MESH) renderer.drawMesh(volume.meshes, mvp)
+                volume.box?.let { renderer.drawBox(it, mvp) }
+                report(
+                    when {
+                        volume.isFull -> "Память скана заполнена - нажмите «Готово»"
+                        !scanning && settings.mini -> "Наведите крестик на предмет и нажмите «Старт»"
+                        !scanning -> "Наведите камеру на комнату и нажмите «Старт»"
+                        tooFast -> "Медленнее!"
+                        !aimed -> "Наведите крестик на предмет (30-60 см)"
+                        settings.mini -> "Обойдите предмет со всех сторон и сверху"
+                        else -> "Идёт скан. Красное - пройдите ещё, зелёное - готово"
+                    } + if (!scanning) "" else
+                        "\nГлубина: $depthState · кадров $depthFrames · надёжно $trustedPercent%" +
+                            (keyframes?.let { " · фото ${it.count}" } ?: "") +
+                            "\nНейросеть: " + if (useNet) netState else "выключена",
+                    force = false,
+                )
             }
-            report(
-                when {
-                    saving -> "Строю модель, подождите…"
-                    volume.isFull -> "Память скана заполнена - нажмите «Готово»"
-                    !scanning -> "Наведите камеру на комнату и нажмите «Старт»"
-                    tooFast -> "Медленнее!"
-                    else -> "Идёт скан. Красное - пройдите ещё, зелёное - готово"
-                } + if (!scanning || saving) "" else
-                    "\nГлубина: $depthState · кадров $depthFrames · надёжно $trustedPercent% · " +
-                        "точек ${volume.points.values.sumOf { it.size / 4 }}" +
-                        "\nНейросеть: " + if (useNet) netState else "выключена",
-                force = false,
-            )
         } catch (e: Exception) {
             report("Ошибка камеры: ${e.javaClass.simpleName}", force = false)
         }
@@ -311,9 +336,15 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
 
     private fun capture(frame: Frame, camera: Camera, origin: Pose) {
         // карта глубины приходит с опозданием, поэтому помним, где камера была недавно
-        poses.addLast(frame.timestamp to origin.inverse().compose(camera.pose))
+        val current = origin.inverse().compose(camera.pose)
+        poses.addLast(frame.timestamp to current)
         while (poses.size > 90) poses.removeFirst()
-        if (busy.get() || saving) return
+        if (saving) return
+        // снимки для текстур только когда телефон движется плавно, иначе они смазаны
+        if (speed < 0.35f && turn < 0.6f && (!settings.mini || volume.box != null)) {
+            keyframes?.consider(frame, camera, current, volume.box)
+        }
+        if (busy.get()) return
         try {
             frame.acquireRawDepthImage16Bits().use { depth ->
                 if (depth.timestamp == lastDepthTime) return
@@ -327,7 +358,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
                 frame.acquireRawDepthConfidenceImage().use { confidence ->
                     frame.acquireCameraImage().use { image ->
                         var data = copy(frame, camera, pose, depth, confidence, image)
-                        val network = if (useNet) net else null
+                        val network = if (useNet) NetHolder.net else null
                         val input = network?.let { DepthNet.prepare(image) }
                         val mapping = corners(frame)
                         depthFrames++
@@ -340,7 +371,8 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
                                 if (network != null && input != null) {
                                     data = enhance(network, input, mapping, data)
                                 }
-                                volume.integrate(data)
+                                if (settings.mini && volume.box == null) placeBox(data)
+                                if (!settings.mini || volume.box != null) volume.integrate(data)
                             } finally {
                                 busy.set(false)
                             }
@@ -365,8 +397,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             fused ?: data
         } catch (e: Throwable) {
             netState = "ошибка: ${e.message?.take(80)}"
-            net = null
-            network.close()
+            NetHolder.drop(network)
             data
         }
 
@@ -378,6 +409,23 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         return mapped
     }
 
+    /** Куб мини-скана ставится на то, что сейчас в центре кадра. */
+    private fun placeBox(data: DepthFrame) {
+        val values = ArrayList<Int>()
+        for (v in data.height * 2 / 5 until data.height * 3 / 5) for (u in data.width * 2 / 5 until data.width * 3 / 5) {
+            val i = v * data.width + u
+            val mm = data.depthMm[i].toInt() and 0xffff
+            if ((data.confidence[i].toInt() and 255) >= Volume.MIN_CONFIDENCE && mm in 200..1200) values.add(mm)
+        }
+        aimed = values.size >= 20
+        if (!aimed) return
+        values.sort()
+        val half = settings.boxSize / 2
+        val distance = values[values.size / 2] * 0.001f + half * 0.4f
+        val m = data.pose
+        volume.box = floatArrayOf(m[12] - m[8] * distance, m[13] - m[9] * distance, m[14] - m[10] * distance, half)
+    }
+
     /** Смазанные кадры портят модель, поэтому при резких движениях пропускаем их. */
     private fun movedTooFast(pose: Pose, time: Long): Boolean {
         val last = previousPose
@@ -385,13 +433,15 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         previousPose = pose
         previousTime = time
         tooFast = false
+        speed = 0f
+        turn = 0f
         if (last == null || seconds <= 0f || seconds > 1f) return false
         val dx = pose.tx() - last.tx()
         val dy = pose.ty() - last.ty()
         val dz = pose.tz() - last.tz()
-        val speed = Volume.length(dx, dy, dz) / seconds
+        speed = Volume.length(dx, dy, dz) / seconds
         val dot = abs(pose.qx() * last.qx() + pose.qy() * last.qy() + pose.qz() * last.qz() + pose.qw() * last.qw())
-        val turn = 2f * acos(min(1f, dot)) / seconds
+        turn = 2f * acos(min(1f, dot)) / seconds
         tooFast = speed > 0.9f || turn > 1.4f
         return tooFast
     }
@@ -452,5 +502,10 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             focal[0] * sx, focal[1] * sy, center[0] * sx - 0.5f, center[1] * sy - 0.5f,
             matrix, colors, cw, ch,
         )
+    }
+
+    private companion object {
+        const val VIEW_POINTS = 0
+        const val VIEW_MESH = 1
     }
 }

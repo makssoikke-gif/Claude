@@ -5,6 +5,8 @@ import com.example.roomscan.core.Fusion
 import com.example.roomscan.core.Glb
 import com.example.roomscan.core.Mesh
 import com.example.roomscan.core.Mesher
+import com.example.roomscan.core.Texturing
+import com.example.roomscan.core.View
 import com.example.roomscan.core.Volume
 import com.example.roomscan.core.WalkMap
 import org.junit.Assert.assertArrayEquals
@@ -151,5 +153,58 @@ class CoreTest {
             assertEquals(metres[i], fused.depthMm[i] * 0.001f, metres[i] * 0.03f)
         }
         assertTrue("заполнено $filled", filled > metres.size * 0.4)
+    }
+
+    @Test
+    fun texturingCoversMeshAndExports() {
+        val views = ArrayList<View>()
+        for (pitch in floatArrayOf(-1.3f, -0.6f, 0f, 0.6f, 1.3f)) for (step in 0 until 12) {
+            val pose = frame(step * 0.5236f, pitch).pose
+            views.add(View(pose, 880f, 880f, 640f, 360f, 1280, 720, IntArray(160 * 90) { 0x643219 }, 160, 90))
+        }
+        val atlas = Texturing.build(mesh, views, 2048, 3)
+        val out = atlas.mesh
+        assertEquals(mesh.triangleCount, out.triangleCount)
+        val textured = out.groups.filter { it.page >= 0 }.sumOf { it.count } / 3
+        assertTrue("с текстурой $textured из ${out.triangleCount}", textured > out.triangleCount * 0.9)
+        assertTrue("кусков ${atlas.blits.size}", atlas.blits.size < 3000)
+        assertTrue(out.uvs.all { it in 0f..1f })
+        for (b in atlas.blits) {
+            assertTrue(b.dstX + b.dstW <= 2048 && b.dstY + b.dstH <= 2048 && b.page < 3)
+            assertTrue(b.srcX >= 0 && b.srcY >= 0 && b.srcX + b.srcW <= 1280 && b.srcY + b.srcH <= 720)
+        }
+        // картинка вдвое темнее модели: яркость подтягивается в пределах допуска
+        assertEquals(1.4f, atlas.blits.first().gain[0], 0.01f)
+        val saved = ByteArrayOutputStream().also { out.save(it) }
+        val loaded = Mesh.load(ByteArrayInputStream(saved.toByteArray()))
+        assertArrayEquals(out.uvs, loaded.uvs, 0f)
+        assertEquals(out.groups.size, loaded.groups.size)
+        val glb = ByteArrayOutputStream()
+        Glb.write(loaded, glb, List(loaded.pageCount) { ByteArray(101) })
+        val data = ByteBuffer.wrap(glb.toByteArray()).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(glb.size(), data.getInt(8))
+        assertEquals(glb.size(), 28 + data.getInt(12) + data.getInt(20 + data.getInt(12)))
+    }
+
+    @Test
+    fun miniBoxKeepsOnlyObjectAndPreviewMatches() {
+        val volume = Volume()
+        volume.box = floatArrayOf(0f, -1.4f, 0f, 0.5f)
+        volume.meshWanted = true
+        repeat(3) { volume.integrate(frame(0f, -1.3f)) }
+        val small = Mesher.build(volume, minPieceTriangles = 10)
+        assertTrue(small.triangleCount > 500)
+        for (v in 0 until small.vertexCount) {
+            assertTrue(abs(small.positions[v * 3]) < 0.56f && abs(small.positions[v * 3 + 2]) < 0.56f)
+        }
+        var up = 0
+        var total = 0
+        for (data in volume.meshes.values) for (i in data.indices step 7) {
+            total++
+            if (data[i + 4] > 0.9f) up++
+        }
+        assertTrue("вверх $up из $total", total > 1000 && up > total * 0.95)
+        // пол вырезан целиком
+        assertEquals(0, small.withoutBelow(-1.3f).triangleCount)
     }
 }

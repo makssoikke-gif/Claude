@@ -20,10 +20,13 @@ object Names {
         if (clean.isEmpty()) sidecar(file).delete() else sidecar(file).writeText(clean)
     }
 
-    fun delete(file: File) {
-        sidecar(file).delete()
-        file.delete()
-    }
+    /** Модель и всё, что лежит рядом с ней: название и страницы текстур. */
+    fun files(file: File): List<File> =
+        file.parentFile?.listFiles { f -> f.name == file.name || f.name.startsWith(file.name + ".") }.orEmpty().toList()
+
+    fun texture(file: File, page: Int) = File("${file.path}.tex$page.jpg")
+
+    fun delete(file: File) = files(file).forEach { it.delete() }
 
     /** Название, пригодное для имени файла при экспорте. */
     fun fileName(file: File) = title(file).replace(Regex("[^\\p{L}\\p{N} ._-]"), "-")

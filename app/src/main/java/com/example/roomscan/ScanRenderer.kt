@@ -19,9 +19,13 @@ class ScanRenderer {
     private class Cloud(val buffer: Int, var source: FloatArray, var count: Int)
 
     private val clouds = HashMap<Long, Cloud>()
+    private val surfaces = HashMap<Long, Cloud>()
+    private var meshProgram = 0
+    private var lineProgram = 0
 
     fun create() {
         clouds.clear()
+        surfaces.clear()
         uvReady = false
         val id = IntArray(1)
         GLES30.glGenTextures(1, id, 0)
@@ -51,6 +55,97 @@ class ScanRenderer {
                  gl_FragColor = color;
                }""",
         )
+        createExtra()
+    }
+
+    private fun createExtra() {
+        meshProgram = Gl.program(
+            """attribute vec3 position; attribute vec3 normal; attribute float weight; uniform mat4 mvp; varying vec4 color;
+               void main() {
+                 gl_Position = mvp * vec4(position, 1.0);
+                 float light = 0.4 + 0.6 * abs(dot(normal, normalize(vec3(0.3, 0.9, 0.45))));
+                 vec3 base = vec3(clamp(2.0 - weight / 2.5, 0.2, 1.0), clamp(weight / 2.5, 0.3, 1.0), 0.35);
+                 color = vec4(base * light, 0.75);
+               }""",
+            "precision mediump float; varying vec4 color; void main() { gl_FragColor = color; }",
+        )
+        lineProgram = Gl.program(
+            "attribute vec3 position; uniform mat4 mvp; void main() { gl_Position = mvp * vec4(position, 1.0); }",
+            "precision mediump float; void main() { gl_FragColor = vec4(0.3, 0.8, 1.0, 1.0); }",
+        )
+    }
+
+    fun matrix(view: FloatArray, projection: FloatArray, anchor: FloatArray): FloatArray {
+        val viewProjection = FloatArray(16)
+        val mvp = FloatArray(16)
+        Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
+        Matrix.multiplyMM(mvp, 0, viewProjection, 0, anchor, 0)
+        return mvp
+    }
+
+    private fun upload(map: Map<Long, FloatArray>, cache: HashMap<Long, Cloud>, stride: Int) {
+        for ((key, data) in map) {
+            val cloud = cache[key]
+            if (cloud != null && cloud.source === data) continue
+            val buffer = cloud?.buffer ?: IntArray(1).also { GLES30.glGenBuffers(1, it, 0) }[0]
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, buffer)
+            val values = Gl.floats(data.size).apply { put(data).position(0) }
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, data.size * 4, values, GLES30.GL_DYNAMIC_DRAW)
+            cache[key] = Cloud(buffer, data, data.size / stride)
+        }
+    }
+
+    /** Голый меш поверх камеры: дырки видно сразу. */
+    fun drawMesh(meshes: Map<Long, FloatArray>, mvp: FloatArray) {
+        upload(meshes, surfaces, 7)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
+        GLES30.glUseProgram(meshProgram)
+        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(meshProgram, "mvp"), 1, false, mvp, 0)
+        val attributes = arrayOf("position", "normal", "weight").map { GLES30.glGetAttribLocation(meshProgram, it) }
+        attributes.forEach { GLES30.glEnableVertexAttribArray(it) }
+        // сначала только глубина, чтобы полупрозрачные слои не накладывались друг на друга
+        for (pass in 0..1) {
+            GLES30.glColorMask(pass == 1, pass == 1, pass == 1, pass == 1)
+            GLES30.glDepthFunc(if (pass == 0) GLES30.GL_LESS else GLES30.GL_LEQUAL)
+            if (pass == 1) {
+                GLES30.glEnable(GLES30.GL_BLEND)
+                GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            }
+            for (surface in surfaces.values) {
+                if (surface.count == 0) continue
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, surface.buffer)
+                GLES30.glVertexAttribPointer(attributes[0], 3, GLES30.GL_FLOAT, false, 28, 0)
+                GLES30.glVertexAttribPointer(attributes[1], 3, GLES30.GL_FLOAT, false, 28, 12)
+                GLES30.glVertexAttribPointer(attributes[2], 1, GLES30.GL_FLOAT, false, 28, 24)
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, surface.count)
+            }
+        }
+        GLES30.glDepthFunc(GLES30.GL_LESS)
+        attributes.forEach { GLES30.glDisableVertexAttribArray(it) }
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+    }
+
+    /** Границы куба мини-скана. */
+    fun drawBox(box: FloatArray, mvp: FloatArray) {
+        val corners = Array(8) { c -> FloatArray(3) { box[it] + if (c shr it and 1 == 1) box[3] else -box[3] } }
+        val lines = Gl.floats(12 * 2 * 3)
+        for (c in 0 until 8) for (axis in 0..2) {
+            if (c shr axis and 1 == 1) continue
+            lines.put(corners[c])
+            lines.put(corners[c or (1 shl axis)])
+        }
+        lines.position(0)
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        GLES30.glUseProgram(lineProgram)
+        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(lineProgram, "mvp"), 1, false, mvp, 0)
+        val position = GLES30.glGetAttribLocation(lineProgram, "position")
+        GLES30.glEnableVertexAttribArray(position)
+        GLES30.glVertexAttribPointer(position, 3, GLES30.GL_FLOAT, false, 0, lines)
+        GLES30.glLineWidth(4f)
+        GLES30.glDrawArrays(GLES30.GL_LINES, 0, 24)
+        GLES30.glDisableVertexAttribArray(position)
     }
 
     fun drawCamera(frame: Frame) {
@@ -83,21 +178,8 @@ class ScanRenderer {
         GLES30.glDisableVertexAttribArray(tex)
     }
 
-    /** [anchor] переводит координаты скана в мировые координаты ARCore. */
-    fun drawPoints(points: Map<Long, FloatArray>, view: FloatArray, projection: FloatArray, anchor: FloatArray, height: Int) {
-        for ((key, data) in points) {
-            val cloud = clouds[key]
-            if (cloud != null && cloud.source === data) continue
-            val buffer = cloud?.buffer ?: IntArray(1).also { GLES30.glGenBuffers(1, it, 0) }[0]
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, buffer)
-            val values = Gl.floats(data.size).apply { put(data).position(0) }
-            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, data.size * 4, values, GLES30.GL_DYNAMIC_DRAW)
-            clouds[key] = Cloud(buffer, data, data.size / 4)
-        }
-        val viewProjection = FloatArray(16)
-        val mvp = FloatArray(16)
-        Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
-        Matrix.multiplyMM(mvp, 0, viewProjection, 0, anchor, 0)
+    fun drawPoints(points: Map<Long, FloatArray>, mvp: FloatArray, height: Int) {
+        upload(points, clouds, 4)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
         GLES30.glEnable(GLES30.GL_BLEND)

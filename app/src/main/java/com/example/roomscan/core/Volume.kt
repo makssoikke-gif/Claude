@@ -1,6 +1,7 @@
 package com.example.roomscan.core
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -45,7 +46,18 @@ class Volume(
     private val maxDepth: Float = 4.5f,
     private val minConfidence: Int = MIN_CONFIDENCE,
     private val maxBlocks: Int = 24000,
+    private val truncationBase: Float = 0.06f,
+    private val truncationSlope: Float = 0.02f,
 ) {
+    /** Для мини-скана: всё вне куба (центр x, y, z и половина стороны) отбрасывается. */
+    @Volatile var box: FloatArray? = null
+
+    /** Треугольники по блокам для показа меша во время скана: x, y, z, нормаль, вес. */
+    val meshes = ConcurrentHashMap<Long, FloatArray>()
+
+    @Volatile var meshWanted = false
+    private var meshWasWanted = false
+
     val blocks = ConcurrentHashMap<Long, Block>()
 
     /** Точки поверхности по блокам: x, y, z, вес - для показа поверх камеры. */
@@ -55,13 +67,33 @@ class Volume(
 
     private val blockMeters = voxel * Block.SIZE
 
-    private fun truncation(depth: Float) = 0.06f + 0.02f * depth
+    /** Построить меш для показа по всему объёму (когда скан на паузе). */
+    fun refreshPreview() {
+        blocks.values.toList().parallelStream().forEach { meshes[key(it.bx, it.by, it.bz)] = Mesher.preview(this, it) }
+        meshWasWanted = true
+    }
+
+    private fun truncation(depth: Float) = truncationBase + truncationSlope * depth
+
+    private fun inBox(x: Float, y: Float, z: Float, margin: Float = 0f): Boolean {
+        val b = box ?: return true
+        val half = b[3] + margin
+        return abs(x - b[0]) <= half && abs(y - b[1]) <= half && abs(z - b[2]) <= half
+    }
 
     fun integrate(frame: DepthFrame) {
         allocate(frame)
         val visible = blocks.values.filter { isVisible(it, frame) }
         visible.parallelStream().forEach { update(it, frame) }
-        visible.parallelStream().forEach { if (it.dirty) extractPoints(it) }
+        val changed = visible.filter { it.dirty }
+        changed.parallelStream().forEach { extractPoints(it) }
+        val wanted = meshWanted
+        if (wanted) {
+            // меш только что включили: строим весь, дальше лишь изменившиеся блоки
+            val stale = if (meshWasWanted) changed else blocks.values.toList()
+            stale.parallelStream().forEach { meshes[key(it.bx, it.by, it.bz)] = Mesher.preview(this, it) }
+        }
+        meshWasWanted = wanted
     }
 
     private fun allocate(f: DepthFrame) {
@@ -81,6 +113,7 @@ class Volume(
                     val wx = m[0] * x + m[4] * y - m[8] * z + m[12]
                     val wy = m[1] * x + m[5] * y - m[9] * z + m[13]
                     val wz = m[2] * x + m[6] * y - m[10] * z + m[14]
+                    if (!inBox(wx, wy, wz, truncationBase)) continue
                     val bx = floor(wx / blockMeters).toInt()
                     val by = floor(wy / blockMeters).toInt()
                     val bz = floor(wz / blockMeters).toInt()
@@ -116,6 +149,7 @@ class Volume(
         var i = 0
         for (k in 0 until Block.SIZE) for (j in 0 until Block.SIZE) for (h in 0 until Block.SIZE) {
             val index = i++
+            if (!inBox((b.bx * Block.SIZE + h) * voxel, (b.by * Block.SIZE + j) * voxel, (b.bz * Block.SIZE + k) * voxel)) continue
             val dx = (b.bx * Block.SIZE + h) * voxel - m[12]
             val dy = (b.by * Block.SIZE + j) * voxel - m[13]
             val dz = (b.bz * Block.SIZE + k) * voxel - m[14]
@@ -196,7 +230,7 @@ class Volume(
     fun localIndex(x: Int, y: Int, z: Int) = ((z and 7) * 8 + (y and 7)) * 8 + (x and 7)
 
     companion object {
-        const val MIN_DEPTH = 0.25f
+        const val MIN_DEPTH = 0.2f
         const val MIN_CONFIDENCE = 40
         const val MAX_WEIGHT = 40f
         const val POINT_WEIGHT = 0.25f
