@@ -9,6 +9,8 @@
         android:largeHeap="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <meta-data android:name="com.google.ar.core" android:value="required" />
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

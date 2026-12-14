@@ -235,7 +235,7 @@ class ViewerActivity : Activity(), GLSurfaceView.Renderer {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType("model/gltf-binary")
-            .putExtra(Intent.EXTRA_TITLE, "room_${System.currentTimeMillis() / 1000}.glb")
+            .putExtra(Intent.EXTRA_TITLE, Names.fileName(File(filesDir, intent.getStringExtra(EXTRA_FILE) ?: return)) + ".glb")
         startActivityForResult(intent, EXPORT)
     }
 

@@ -26,6 +26,21 @@ jobs:
           test -f ~/keys/debug.keystore || keytool -genkeypair -keystore ~/keys/debug.keystore \
             -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
             -validity 10000 -dname "CN=Android Debug"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # модель готовится долго и меняется редко: берём из кэша, пока не менялся скрипт
+      - uses: actions/cache@v4
+        id: model
+        with:
+          path: app/src/main/assets
+          key: depth-${{ hashFiles('tools/depth_model.py') }}
+      - name: Prepare depth model
+        if: steps.model.outputs.cache-hit != 'true'
+        run: |
+          pip install onnx onnxruntime==1.29.0 onnxslim numpy pillow
+          python tools/depth_model.py app/src/main/assets
+          ls -lh app/src/main/assets
       - run: gradle testDebugUnitTest assembleDebug
         env:
           KEYSTORE: /home/runner/keys/debug.keystore

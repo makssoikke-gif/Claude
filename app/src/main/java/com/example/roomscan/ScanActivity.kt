@@ -17,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.example.roomscan.core.DepthFrame
+import com.example.roomscan.core.Fusion
 import com.example.roomscan.core.Mesher
 import com.example.roomscan.core.Volume
 import com.google.ar.core.Anchor
@@ -39,6 +40,7 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.acos
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.concurrent.thread
 
 class ScanActivity : Activity(), GLSurfaceView.Renderer {
     private lateinit var surface: GLSurfaceView
@@ -47,6 +49,10 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     private val volume = Volume()
     private val worker = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
+    @Volatile private var net: DepthNet? = null
+    @Volatile private var netState = "загружается…"
+    @Volatile private var useNet = true
+    @Volatile private var destroyed = false
 
     @Volatile private var session: Session? = null
     @Volatile private var scanning = false
@@ -92,9 +98,15 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         }
         val points = button("Точки") { showPoints = !showPoints }
         val done = button("✓ Готово") { finishScan() }
+        lateinit var neural: android.widget.Button
+        neural = button("Нейросеть: вкл") {
+            useNet = !useNet
+            neural.text = if (useNet) "Нейросеть: вкл" else "Нейросеть: выкл"
+        }
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(20))
+            addView(buttonRow(neural))
             addView(buttonRow(start, points, done))
         }
         setContentView(FrameLayout(this).apply {
@@ -102,6 +114,22 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         })
+        loadNet()
+    }
+
+    /** Первая загрузка на NPU может идти минуту, поэтому в отдельном потоке: скан идёт и без сети. */
+    private fun loadNet() {
+        val app = applicationContext
+        thread {
+            try {
+                val loaded = DepthNet.open(app) { netState = it }
+                synchronized(this) {
+                    if (destroyed) loaded.close() else net = loaded
+                }
+            } catch (e: Throwable) {
+                netState = "не загрузилась: ${e.message?.take(80)}"
+            }
+        }
     }
 
     override fun onResume() {
@@ -147,6 +175,13 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
 
     override fun onDestroy() {
         super.onDestroy()
+        synchronized(this) {
+            destroyed = true
+            val old = net
+            net = null
+            // закрываем после последнего кадра, в том же потоке, где сеть считает
+            if (old != null) worker.execute { old.close() }
+        }
         worker.shutdown()
         session?.close()
         session = null
@@ -251,7 +286,8 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
                     else -> "Идёт скан. Красное - пройдите ещё, зелёное - готово"
                 } + if (!scanning || saving) "" else
                     "\nГлубина: $depthState · кадров $depthFrames · надёжно $trustedPercent% · " +
-                        "точек ${volume.points.values.sumOf { it.size / 4 }}",
+                        "точек ${volume.points.values.sumOf { it.size / 4 }}" +
+                        "\nНейросеть: " + if (useNet) netState else "выключена",
                 force = false,
             )
         } catch (e: Exception) {
@@ -290,7 +326,10 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
                 if (movedTooFast(pose, depth.timestamp)) return
                 frame.acquireRawDepthConfidenceImage().use { confidence ->
                     frame.acquireCameraImage().use { image ->
-                        val data = copy(frame, camera, pose, depth, confidence, image)
+                        var data = copy(frame, camera, pose, depth, confidence, image)
+                        val network = if (useNet) net else null
+                        val input = network?.let { DepthNet.prepare(image) }
+                        val mapping = corners(frame)
                         depthFrames++
                         trustedPercent = data.confidence.count { (it.toInt() and 255) >= Volume.MIN_CONFIDENCE } *
                             100 / data.confidence.size
@@ -298,6 +337,9 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
                         busy.set(true)
                         worker.execute {
                             try {
+                                if (network != null && input != null) {
+                                    data = enhance(network, input, mapping, data)
+                                }
                                 volume.integrate(data)
                             } finally {
                                 busy.set(false)
@@ -310,6 +352,30 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             // глубина появляется не сразу: нужно немного подвигать телефоном
             if (depthFrames == 0) depthState = "ещё нет, двигайте телефон вбок"
         }
+    }
+
+    private fun enhance(network: DepthNet, input: FloatArray, mapping: FloatArray, data: DepthFrame): DepthFrame =
+        try {
+            val started = System.currentTimeMillis()
+            val output = network.run(input)
+            val sampled = DepthNet.sample(output, mapping, data.width, data.height)
+            val fused = Fusion.fuse(data, sampled)
+            netState = "${network.name}, ${System.currentTimeMillis() - started} мс" +
+                if (fused == null) " · мало опорных точек" else ""
+            fused ?: data
+        } catch (e: Throwable) {
+            netState = "ошибка: ${e.message?.take(80)}"
+            net = null
+            network.close()
+            data
+        }
+
+    /** Углы карты глубины на CPU-картинке (0..1): связь координат линейная, трёх точек достаточно. */
+    private fun corners(frame: Frame): FloatArray {
+        val corners = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
+        val mapped = FloatArray(6)
+        frame.transformCoordinates2d(Coordinates2d.TEXTURE_NORMALIZED, corners, Coordinates2d.IMAGE_NORMALIZED, mapped)
+        return mapped
     }
 
     /** Смазанные кадры портят модель, поэтому при резких движениях пропускаем их. */

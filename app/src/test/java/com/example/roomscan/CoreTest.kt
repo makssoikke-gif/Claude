@@ -1,6 +1,7 @@
 package com.example.roomscan
 
 import com.example.roomscan.core.DepthFrame
+import com.example.roomscan.core.Fusion
 import com.example.roomscan.core.Glb
 import com.example.roomscan.core.Mesh
 import com.example.roomscan.core.Mesher
@@ -127,5 +128,28 @@ class CoreTest {
         var z = 0f
         repeat(100) { map.move(x, z, 0.05f, 0f).let { x = it.first; z = it.second } }
         assertTrue("дошли до $x", x > 1.2f && x < 1.55f)
+    }
+
+    @Test
+    fun fusionFillsBlankWallsInMetres() {
+        // камера смотрит в угол; ARCore видит только левую половину кадра
+        val truth = frame(0.6f, 0f)
+        val w = truth.width
+        val metres = FloatArray(truth.depthMm.size) { truth.depthMm[it] * 0.001f }
+        val net = FloatArray(metres.size) { 3f / metres[it] - 0.4f }
+        val confidence = ByteArray(metres.size) { if (it % w < w / 2) 200.toByte() else 0 }
+        val depth = ShortArray(metres.size) { if (confidence[it] == 0.toByte()) 0 else truth.depthMm[it] }
+        val sparse = DepthFrame(
+            w, truth.height, depth, confidence, truth.fx, truth.fy, truth.cx, truth.cy,
+            truth.pose, truth.color, truth.colorWidth, truth.colorHeight,
+        )
+        val fused = Fusion.fuse(sparse, net)!!
+        var filled = 0
+        for (i in metres.indices) {
+            if (i % w < w / 2 || fused.confidence[i].toInt() == 0) continue
+            filled++
+            assertEquals(metres[i], fused.depthMm[i] * 0.001f, metres[i] * 0.03f)
+        }
+        assertTrue("заполнено $filled", filled > metres.size * 0.4)
     }
 }

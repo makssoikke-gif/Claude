@@ -6,13 +6,11 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class MainActivity : Activity() {
     private lateinit var list: LinearLayout
@@ -28,7 +26,7 @@ class MainActivity : Activity() {
         root.addView(text("Room Scan", 28f))
         root.addView(text("Ходите медленно и смотрите на предметы с разных сторон. Нужен хороший свет.", 14f))
         root.addView(button("Новое сканирование") { startActivity(Intent(this, ScanActivity::class.java)) })
-        root.addView(text("Мои сканы", 18f))
+        root.addView(text("Мои сканы (долгое нажатие - переименовать)", 18f))
         root.addView(ScrollView(this).apply { addView(list) })
         setContentView(root)
     }
@@ -42,22 +40,47 @@ class MainActivity : Activity() {
     }
 
     private fun item(file: File) = button(
-        "Скан " + SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(file.lastModified())) +
-            " · %.1f МБ".format(file.length() / 1048576f)
+        Names.title(file) + " · %.1f МБ".format(file.length() / 1048576f)
     ) {
         startActivity(Intent(this, ViewerActivity::class.java).putExtra(ViewerActivity.EXTRA_FILE, file.name))
     }.apply {
         setOnLongClickListener {
             AlertDialog.Builder(this@MainActivity)
-                .setMessage("Удалить этот скан?")
-                .setPositiveButton("Удалить") { _, _ ->
-                    file.delete()
-                    onResume()
+                .setTitle(Names.title(file))
+                .setItems(arrayOf("Переименовать", "Удалить")) { _, which ->
+                    if (which == 0) rename(file) else delete(file)
                 }
-                .setNegativeButton("Отмена", null)
                 .show()
             true
         }
+    }
+
+    private fun rename(file: File) {
+        val input = EditText(this).apply {
+            setSingleLine()
+            setText(Names.title(file))
+            selectAll()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Название скана")
+            .setView(input)
+            .setPositiveButton("Сохранить") { _, _ ->
+                Names.rename(file, input.text.toString())
+                onResume()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun delete(file: File) {
+        AlertDialog.Builder(this)
+            .setMessage("Удалить «${Names.title(file)}»?")
+            .setPositiveButton("Удалить") { _, _ ->
+                Names.delete(file)
+                onResume()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private fun text(value: String, size: Float) = TextView(this).apply {
