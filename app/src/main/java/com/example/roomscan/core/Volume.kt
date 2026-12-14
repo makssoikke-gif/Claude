@@ -43,7 +43,7 @@ class Block(val bx: Int, val by: Int, val bz: Int) {
 class Volume(
     val voxel: Float = 0.03f,
     private val maxDepth: Float = 4.5f,
-    private val minConfidence: Int = 90,
+    private val minConfidence: Int = MIN_CONFIDENCE,
     private val maxBlocks: Int = 24000,
 ) {
     val blocks = ConcurrentHashMap<Long, Block>()
@@ -197,8 +197,9 @@ class Volume(
 
     companion object {
         const val MIN_DEPTH = 0.25f
+        const val MIN_CONFIDENCE = 40
         const val MAX_WEIGHT = 40f
-        const val POINT_WEIGHT = 0.5f
+        const val POINT_WEIGHT = 0.25f
 
         fun key(x: Int, y: Int, z: Int): Long =
             ((x + OFFSET).toLong() shl 42) or ((y + OFFSET).toLong() shl 21) or (z + OFFSET).toLong()

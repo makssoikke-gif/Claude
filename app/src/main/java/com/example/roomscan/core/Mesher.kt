@@ -20,7 +20,7 @@ object Mesher {
         }
     }
 
-    fun build(volume: Volume, minWeight: Float = 0.8f, minPieceTriangles: Int = 150): Mesh {
+    fun build(volume: Volume, minWeight: Float = 0.5f, minPieceTriangles: Int = 150): Mesh {
         val positions = FloatList()
         val colors = IntList()
         val indices = IntList()

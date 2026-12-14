@@ -63,6 +63,10 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     private var previousTime = 0L
     private var tooFast = false
     private var lastStatus = 0L
+    private val poses = ArrayDeque<Pair<Long, Pose>>()
+    private var depthFrames = 0
+    private var trustedPercent = 0
+    private var depthState = "ждём"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -245,7 +249,9 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
                     !scanning -> "Наведите камеру на комнату и нажмите «Старт»"
                     tooFast -> "Медленнее!"
                     else -> "Идёт скан. Красное - пройдите ещё, зелёное - готово"
-                },
+                } + if (!scanning || saving) "" else
+                    "\nГлубина: $depthState · кадров $depthFrames · надёжно $trustedPercent% · " +
+                        "точек ${volume.points.values.sumOf { it.size / 4 }}",
                 force = false,
             )
         } catch (e: Exception) {
@@ -268,17 +274,27 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     private fun capture(frame: Frame, camera: Camera, origin: Pose) {
+        // карта глубины приходит с опозданием, поэтому помним, где камера была недавно
+        poses.addLast(frame.timestamp to origin.inverse().compose(camera.pose))
+        while (poses.size > 90) poses.removeFirst()
         if (busy.get() || saving) return
         try {
             frame.acquireRawDepthImage16Bits().use { depth ->
-                // только новые данные: для них положение камеры совпадает с картой глубины
-                if (depth.timestamp != frame.timestamp || depth.timestamp == lastDepthTime) return
+                if (depth.timestamp == lastDepthTime) return
                 lastDepthTime = depth.timestamp
-                val pose = origin.inverse().compose(camera.pose)
+                val (time, pose) = poses.minByOrNull { abs(it.first - depth.timestamp) } ?: return
+                if (abs(time - depth.timestamp) > 100_000_000L) {
+                    depthState = "кадр устарел"
+                    return
+                }
                 if (movedTooFast(pose, depth.timestamp)) return
                 frame.acquireRawDepthConfidenceImage().use { confidence ->
                     frame.acquireCameraImage().use { image ->
                         val data = copy(frame, camera, pose, depth, confidence, image)
+                        depthFrames++
+                        trustedPercent = data.confidence.count { (it.toInt() and 255) >= Volume.MIN_CONFIDENCE } *
+                            100 / data.confidence.size
+                        depthState = "есть"
                         busy.set(true)
                         worker.execute {
                             try {
@@ -292,6 +308,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             }
         } catch (_: NotYetAvailableException) {
             // глубина появляется не сразу: нужно немного подвигать телефоном
+            if (depthFrames == 0) depthState = "ещё нет, двигайте телефон вбок"
         }
     }
 
