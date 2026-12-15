@@ -90,6 +90,9 @@ object Fusion {
                 max(abs(dense[i - w] - z), abs(dense[i + w] - z)),
             )
             if (jump > 0.06f * z) continue
+            // на тёмном сеть обычно «проваливает» глубину: там верим только измерениям
+            val c = frame.color[(v * frame.colorHeight / h) * frame.colorWidth + u * frame.colorWidth / w]
+            if (0.3f * (c shr 16 and 255) + 0.59f * (c shr 8 and 255) + 0.11f * (c and 255) < 50f) continue
             depth[i] = (z * 1000).toInt().toShort()
             confidence[i] = NET_CONFIDENCE.toByte()
         }

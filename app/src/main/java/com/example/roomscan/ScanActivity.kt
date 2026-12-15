@@ -222,7 +222,11 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         status.text = "Строю модель, подождите…"
         worker.execute {
             try {
-                var mesh = Mesher.build(volume, minPieceTriangles = if (settings.mini) 300 else 400, smoothing = if (settings.mini) 4 else 8)
+                var mesh = Mesher.build(
+                    volume, minPieceTriangles = if (settings.mini) 300 else 400, smoothing = if (settings.mini) 4 else 8,
+                    snapTolerance = if (settings.mini) 0f else 0.05f,
+                    fillPerimeter = if (settings.mini) 0.25f else 2.5f,
+                )
                 if (settings.mini && settings.removeTable) mesh = mesh.withoutBelow(mesh.floorY + 0.008f)
                 check(mesh.triangleCount > 0) { "слишком мало данных" }
                 val file = File(filesDir, "scan_${System.currentTimeMillis()}.mesh")

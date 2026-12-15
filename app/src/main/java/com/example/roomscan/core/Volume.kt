@@ -171,8 +171,11 @@ class Volume(
             if (sdf < -trunc) continue
             // свободное пространство только стирает шум в уже созданных блоках
             val value = min(1f, sdf / trunc)
-            val w = conf / 255f / max(1f, d * d * 0.5f)
+            // тёмные пиксели глубина измеряет хуже всего: им меньше веры
+            var w = conf / 255f / max(1f, d * d * 0.5f) * darkness(f, u, v)
             val old = b.weight[index]
+            // «впереди пусто» не стирает поверхность, которую уже много раз видели: так на тёмном предмете не рождается яма
+            if (old > SETTLED && b.tsdf[index] < 0.25f && value > 0.5f) w *= 0.15f
             // догадка нейросети не спорит с тем, что уже много раз измерено: иначе стены пухнут
             if (conf == Fusion.NET_CONFIDENCE && old > SETTLED && abs(value - b.tsdf[index]) > 0.5f) continue
             b.tsdf[index] = (b.tsdf[index] * old + value * w) / (old + w)
@@ -182,6 +185,14 @@ class Volume(
             changed = true
         }
         if (changed) b.dirty = true
+    }
+
+    private fun darkness(f: DepthFrame, u: Float, v: Float): Float {
+        val cu = ((u + 0.5f) / f.width * f.colorWidth).toInt().coerceIn(0, f.colorWidth - 1)
+        val cv = ((v + 0.5f) / f.height * f.colorHeight).toInt().coerceIn(0, f.colorHeight - 1)
+        val c = f.color[cv * f.colorWidth + cu]
+        val luma = 0.3f * (c shr 16 and 255) + 0.59f * (c shr 8 and 255) + 0.11f * (c and 255)
+        return (luma / 70f).coerceIn(0.25f, 1f)
     }
 
     private fun addColor(b: Block, index: Int, f: DepthFrame, u: Float, v: Float, w: Float) {

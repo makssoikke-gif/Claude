@@ -4,6 +4,7 @@ import com.example.roomscan.core.DepthFilter
 import com.example.roomscan.core.DepthFrame
 import com.example.roomscan.core.Fusion
 import com.example.roomscan.core.Glb
+import com.example.roomscan.core.MeshRepair
 import com.example.roomscan.core.Mesh
 import com.example.roomscan.core.Mesher
 import com.example.roomscan.core.Texturing
@@ -222,5 +223,51 @@ class CoreTest {
         val filtered = DepthFilter.removeFlying(noisy)
         assertEquals(0, filtered.confidence[at].toInt())
         assertTrue(filtered.confidence.count { it.toInt() == 0 } < 20)
+    }
+
+    private fun boundaryEdges(m: Mesh): Int {
+        val set = HashSet<Long>()
+        for (t in m.indices.indices step 3) for (i in 0..2) set.add((m.indices[t + i].toLong() shl 32) or m.indices[t + (i + 1) % 3].toLong())
+        return set.count { !set.contains(((it and 0xffffffffL) shl 32) or (it shr 32)) }
+    }
+
+    @Test
+    fun holesAreFilledButBigGapsStay() {
+        val keep = ArrayList<Int>()
+        for (t in mesh.indices.indices step 3) {
+            val a = mesh.indices[t] * 3
+            // дырка на стене x = 1.5 радиусом 0.25 м
+            val inHole = abs(mesh.positions[a] - 1.5f) < 0.1f && abs(mesh.positions[a + 1]) < 0.25f && abs(mesh.positions[a + 2]) < 0.25f
+            if (!inHole) for (i in 0..2) keep.add(mesh.indices[t + i])
+        }
+        val holey = Mesh(mesh.positions, mesh.colors, keep.toIntArray())
+        val before = boundaryEdges(holey)
+        assertTrue("дырка не появилась: $before", before > boundaryEdges(mesh) + 10)
+        val filled = MeshRepair.fillHoles(holey, 3f)
+        assertTrue("после ${boundaryEdges(filled)}", boundaryEdges(filled) <= boundaryEdges(mesh))
+        // слишком большой периметр - не трогаем
+        assertEquals(before, boundaryEdges(MeshRepair.fillHoles(holey, 0.2f)))
+    }
+
+    @Test
+    fun noisyWallsBecomeFlat() {
+        val random = java.util.Random(3)
+        val noisy = Mesh(
+            FloatArray(mesh.positions.size) { mesh.positions[it] + (random.nextFloat() - 0.5f) * 0.03f },
+            mesh.colors, mesh.indices,
+        )
+        fun error(m: Mesh): Float {
+            var sum = 0f
+            for (v in 0 until m.vertexCount) {
+                var best = Float.MAX_VALUE
+                for (c in 0..2) {
+                    best = minOf(best, abs(m.positions[v * 3 + c] - lo[c]), abs(m.positions[v * 3 + c] - hi[c]))
+                }
+                sum += best
+            }
+            return sum / m.vertexCount
+        }
+        val snapped = MeshRepair.snapPlanes(noisy, 0.05f)
+        assertTrue("${error(noisy)} -> ${error(snapped)}", error(snapped) < error(noisy) * 0.3f)
     }
 }

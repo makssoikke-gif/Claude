@@ -20,7 +20,8 @@ object Mesher {
         }
     }
 
-    fun build(volume: Volume, minWeight: Float = 0.7f, minPieceTriangles: Int = 400, smoothing: Int = 8): Mesh {
+    fun build(volume: Volume, minWeight: Float = 0.7f, minPieceTriangles: Int = 400, smoothing: Int = 8,
+        snapTolerance: Float = 0f, fillPerimeter: Float = 0f): Mesh {
         val positions = FloatList()
         val colors = IntList()
         val indices = IntList()
@@ -44,12 +45,15 @@ object Mesher {
         }
         val smooth = positions.data.copyOf(positions.size)
         smooth(smooth, indices.data, indices.size, smoothing)
-        return removeSmallPieces(
+        var result = removeSmallPieces(
             smooth,
             colors.data.copyOf(colors.size),
             indices.data.copyOf(indices.size),
             minPieceTriangles,
         )
+        if (snapTolerance > 0f) result = MeshRepair.snapPlanes(result, snapTolerance)
+        if (fillPerimeter > 0f) result = MeshRepair.fillHoles(result, fillPerimeter)
+        return result
     }
 
     /** Вершина ячейки: среднее пересечений поверхности с рёбрами. Возвращает x, y, z, цвет. */
