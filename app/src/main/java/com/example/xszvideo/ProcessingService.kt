@@ -80,7 +80,7 @@ class ProcessingService : Service() {
             } catch (e: Throwable) {
                 failure = e.message ?: e.javaClass.simpleName
                 android.util.Log.e("xsz", "ошибка обработки", e)
-                failure += "\n" + e.stackTrace.take(4).joinToString("\n") { "  в ${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                if (e !is IllegalArgumentException && e !is IllegalStateException) failure += "\n" + e.stackTrace.take(4).joinToString("\n") { "  в ${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
             }
             log = pipeline.lastLog
             progress = if (result != null) Progress("Готово. Файл в Movies/XSZ Video\n\n$log", 1f, true, result)

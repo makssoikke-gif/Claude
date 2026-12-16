@@ -61,18 +61,24 @@ object Probe {
             .filter { it.isEncoder && mime in it.supportedTypes }
             .sortedBy { if (it.isHardwareAccelerated) 0 else 1 }
 
-    /** Максимальные размеры, которые аппаратный HEVC-кодер берёт для 8-битного и 10-битного видео. */
-    fun encoderAccepts(width: Int, height: Int, fps: Float, hdr: Boolean): Boolean =
-        encoders(MediaFormat.MIMETYPE_VIDEO_HEVC).any { info ->
+    /** null, если какой-то HEVC-кодер берёт такой размер (и 10 бит для HDR); иначе подробное объяснение. */
+    fun encoderCheck(width: Int, height: Int, hdr: Boolean): String? {
+        val lines = ArrayList<String>()
+        for (info in encoders(MediaFormat.MIMETYPE_VIDEO_HEVC)) {
             try {
                 val caps = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC)
                 val v = caps.videoCapabilities
-                val ok = v.areSizeAndRateSupported(width, height, fps.toDouble()) || v.isSizeSupported(width, height)
-                val color = if (hdr) COLOR_P010 else MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
-                ok && (!hdr || caps.profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
-                    it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 } && color in caps.colorFormats)
-            } catch (e: Throwable) { false }
+                val size = v.isSizeSupported(width, height)
+                val main10 = caps.profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
+                    it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 }
+                if (size && (!hdr || main10)) return null
+                lines.add("${info.name}: размер ${width}x$height " + (if (size) "берёт" else
+                    "не берёт (от ${v.supportedWidths.lower}x${v.supportedHeights.lower} до ${v.supportedWidths.upper}x${v.supportedHeights.upper}, шаг ${v.widthAlignment}x${v.heightAlignment})") +
+                    (if (hdr) ", 10 бит " + (if (main10) "есть" else "нет") else ""))
+            } catch (e: Throwable) { lines.add("${info.name}: ${e.message}") }
         }
+        return if (lines.isEmpty()) "На телефоне нет кодера HEVC" else lines.joinToString("\n")
+    }
 
     const val COLOR_P010 = 54 // MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010
 }
@@ -236,17 +242,18 @@ class Encoder(private val width: Int, private val height: Int, fps: Float, priva
 
     init {
         val mime = MediaFormat.MIMETYPE_VIDEO_HEVC
-        val color = if (hdr) Probe.COLOR_P010 else MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+        val flexible = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
         var made: MediaCodec? = null
         var made_name = ""
         var last: Throwable? = null
         for (candidate in Probe.encoders(mime)) {
             val caps = try { candidate.getCapabilitiesForType(mime) } catch (e: Throwable) { continue }
             if (!caps.videoCapabilities.isSizeSupported(width, height)) continue
-            if (hdr && color !in caps.colorFormats) continue
+            val colors = if (!hdr) listOf(flexible) else
+                (if (Probe.COLOR_P010 in caps.colorFormats) listOf(Probe.COLOR_P010) else emptyList()) + flexible
             val profiles = if (hdr) listOf(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
                 MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10) else listOf(0)
-            for (profile in profiles) {
+            for ((color, profile) in colors.flatMap { c -> profiles.map { c to it } }) {
                 var c: MediaCodec? = null
                 try {
                     val bitrate = (width.toLong() * height * ceil(fps) * (if (hdr) 0.12 else 0.10)).toLong()
@@ -302,7 +309,10 @@ class Encoder(private val width: Int, private val height: Int, fps: Float, priva
             i = codec.dequeueInputBuffer(10_000)
         }
         val image = codec.getInputImage(i) ?: throw IllegalStateException("кодер $name не принимает кадры как изображение")
-        try { fill(image) } finally { image.close() }
+        try {
+            check(!hdr || image.format == Probe.COLOR_P010) { "кодер $name не принимает 10-битные кадры (формат ${image.format}), HDR недоступен" }
+            fill(image)
+        } finally { image.close() }
         codec.queueInputBuffer(i, 0, codec.getInputBuffer(i)!!.capacity(), ptsUs, 0)
         drain()
     }

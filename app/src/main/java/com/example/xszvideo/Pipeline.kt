@@ -46,7 +46,7 @@ object Sizes {
         val (w, h) = output(width, height, scale)
         val long = maxOf(w, h)
         val short = minOf(w, h)
-        return long <= MAX_OUT_W && short <= MAX_OUT_H
+        return long <= MAX_OUT_W && short <= MAX_OUT_H && Probe.encoderCheck(w, h, false) == null
     }
 }
 
@@ -88,8 +88,8 @@ class Pipeline(
             else -> "general-dn50"
         }
         val firstSize = Sizes.output(info.width, info.height, o.scale)
-        require(Probe.encoderAccepts(firstSize.first, firstSize.second, outFps, false)) {
-            "Кодер телефона не берёт HEVC ${firstSize.first}x${firstSize.second}. Выбери меньшее увеличение"
+        Probe.encoderCheck(firstSize.first, firstSize.second, false)?.let {
+            throw IllegalArgumentException("Кодер телефона не берёт HEVC ${firstSize.first}x${firstSize.second}. Измени увеличение.\n$it")
         }
         val sr: Sr? = if (useAi) {
             require(nn.has(srModel)) { "В этой сборке нет модели $srModel" }
@@ -103,8 +103,8 @@ class Pipeline(
         } else null
         val hdrAi: HdrAi? = if (o.hdr) {
             require(nn.has(HdrAi.MODEL)) { "В этой сборке нет модели HDR (ExpandNet)" }
-            require(Probe.encoderAccepts(firstSize.first, firstSize.second, outFps, true)) {
-                "Кодер телефона не умеет HEVC 10 бит в таком размере, HDR недоступен"
+            Probe.encoderCheck(firstSize.first, firstSize.second, true)?.let {
+                throw IllegalArgumentException("HDR недоступен: кодер не берёт HEVC 10 бит ${firstSize.first}x${firstSize.second}.\n$it")
             }
             report(Progress("Готовлю нейросеть HDR. Первый запуск на NPU может занять несколько минут", 0f))
             HdrAi(nn).also { it.prepare(o.engine) }
