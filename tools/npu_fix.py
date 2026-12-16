@@ -9,8 +9,8 @@ from onnxruntime.tools.onnx_model_utils import fix_output_shapes, make_input_sha
 d = sys.argv[1]
 import os
 
-required = [f"general-dn{p}" for p in (0, 25, 50, 75, 100)] + ["animevideov3"]
-optional = ["clearreality", "nomosweb", "x2plus", "anime6b", "x4plus", "x4net", "bsrgan"]
+required = ["general-dn50", "animevideov3"]
+optional = ["nomosweb"]
 
 def run(model, x):
     s = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])

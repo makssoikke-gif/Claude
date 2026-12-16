@@ -3,14 +3,14 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 android {
-    namespace = "com.example.upscale"
+    namespace = "com.example.xszvideo"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.example.upscale"
+        applicationId = "com.example.xszvideo"
         minSdk = 29
         targetSdk = 35
-        versionCode = 21
-        versionName = "7.0"
+        versionCode = 1
+        versionName = "1.0"
         ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {

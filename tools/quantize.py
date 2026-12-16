@@ -12,7 +12,7 @@ from onnxruntime.quantization.execution_providers.qnn import get_qnn_qdq_config,
 from PIL import Image
 
 d = sys.argv[1]
-names = [f"general-dn{p}" for p in (0, 25, 50, 75, 100)]
+names = ["general-dn50"]
 
 base = "https://raw.githubusercontent.com/xinntao/Real-ESRGAN/master/inputs/"
 tiles = []
@@ -51,7 +51,7 @@ CONFIGS = [(QuantType.QUInt16, QuantType.QUInt8, False),
            # запасной вариант, если первый не дотянул до порога
            (QuantType.QUInt16, QuantType.QUInt8, True)]
 
-names += ["animevideov3", "clearreality", "nomosweb", "x2plus", "anime6b", "x4plus", "x4net", "bsrgan"]
+names += ["animevideov3", "nomosweb"]
 
 for name in names:
     src, out, trial = f"{d}/{name}.onnx", f"{d}/{name}-npu.onnx", f"models/{name}-trial.onnx"

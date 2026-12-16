@@ -1,13 +1,20 @@
 name: Build APK
 on:
   push:
-    branches: [main]
+    branches: [video-upscaler]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+      - run: mkdir -p logs
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -26,31 +33,87 @@ jobs:
           test -f ~/keys/debug.keystore || keytool -genkeypair -keystore ~/keys/debug.keystore \
             -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
             -validity 10000 -dname "CN=Android Debug"
-      # модели готовятся долго и меняются редко: берём из кэша, пока не менялись скрипты
-      - uses: actions/cache@v4
-        id: models
+      - uses: actions/setup-python@v5
         with:
-          path: app/src/main/assets
-          key: models-${{ hashFiles('tools/*.py', '.github/workflows/build.yml') }}
-      - name: Prepare models
-        if: steps.models.outputs.cache-hit != 'true'
+          python-version: "3.12"
+      - name: Python packages
         run: |
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          pip install onnx onnxruntime numpy spandrel
-          mkdir -p app/src/main/assets models
+          pip install onnx onnxruntime==1.29.0 numpy spandrel pillow
+      # модели апскейла готовятся долго и меняются редко: берём из кэша, пока не менялись их скрипты
+      - uses: actions/cache@v4
+        id: sr
+        with:
+          path: sr-assets
+          key: sr-${{ hashFiles('tools/blend.py', 'tools/export.py', 'tools/npu_fix.py', 'tools/quantize.py') }}
+      - name: Upscale models
+        if: steps.sr.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          mkdir -p sr-assets models
           base=https://huggingface.co/thisismert/real-esrgan-onnx/resolve/main/onnx
           for m in realesr-general-x4v3 realesr-general-wdn-x4v3; do
             curl -fL --retry 3 -o models/$m.onnx $base/$m.onnx
           done
-          python tools/blend.py models/realesr-general-x4v3.onnx models/realesr-general-wdn-x4v3.onnx app/src/main/assets
-          python tools/export.py app/src/main/assets
-          python tools/npu_fix.py app/src/main/assets
-          python tools/quantize.py app/src/main/assets
-          ls -lh app/src/main/assets
-      - run: gradle assembleDebug
+          {
+            python tools/blend.py models/realesr-general-x4v3.onnx models/realesr-general-wdn-x4v3.onnx sr-assets
+            python tools/export.py sr-assets
+            python tools/npu_fix.py sr-assets
+            python tools/quantize.py sr-assets
+          } 2>&1 | tee logs/sr.log
+          ls -lh sr-assets
+      - name: Frame and HDR models
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p app/src/main/assets
+          cp sr-assets/* app/src/main/assets/
+          git clone --depth 1 https://github.com/hzwer/Practical-RIFE models/Practical-RIFE
+          git clone --depth 1 https://github.com/dmarnerides/hdr-expandnet models/hdr-expandnet
+          python tools/rife.py app/src/main/assets models/Practical-RIFE 2>&1 | tee logs/rife.log || echo "::warning::RIFE не подготовлена, тумблер 2x FPS в этом APK будет выключен"
+          python tools/hdrnet.py app/src/main/assets models/hdr-expandnet 2>&1 | tee logs/hdr.log || echo "::warning::ExpandNet не подготовлена, тумблер HDR в этом APK будет выключен"
+      - name: Make sure upscale models are in assets
+        run: |
+          mkdir -p app/src/main/assets
+          cp -n sr-assets/* app/src/main/assets/
+          ls -lh app/src/main/assets | tee logs/assets.log
+      # только отчёт о том, что NPU берёт, а что нет; сборку не роняет
+      - name: NPU probe (report only)
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          sudo apt-get install -y libc++1 libc++abi1 >/dev/null || true
+          pip install onnxruntime-qnn==2.8.0
+          python tools/npu_probe.py $(ls app/src/main/assets/rife.onnx app/src/main/assets/hdrnet.onnx 2>/dev/null) 2>&1 | tee logs/probe.log
+      - name: Build
+        run: |
+          set -o pipefail
+          gradle assembleDebug 2>&1 | tee logs/gradle.log
         env:
           KEYSTORE: /home/runner/keys/debug.keystore
       - uses: actions/upload-artifact@v4
         with:
-          name: upscale-apk
+          name: xsz-video-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk XSZ-Video.apk
+          gh release create "build-${{ github.run_number }}" XSZ-Video.apk --prerelease \
+            --title "XSZ Video, сборка ${{ github.run_number }}" \
+            --notes "Коммит ${{ github.sha }}. Ассеты: $(ls app/src/main/assets | tr '\n' ' ')"
+      # логи сборки в отдельную ветку, чтобы их можно было прочитать без входа в GitHub
+      - name: Publish logs
+        if: always()
+        run: |
+          d=$(mktemp -d); cd "$d"
+          git init -q
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+          if git fetch -q --depth 1 origin ci-logs 2>/dev/null; then git checkout -q -B ci-logs FETCH_HEAD; else git checkout -q --orphan ci-logs; fi
+          rm -rf ./*
+          cp -r "$GITHUB_WORKSPACE"/logs/. . || true
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "logs of run ${{ github.run_number }} (${{ github.sha }})" || true
+          git push -q origin HEAD:ci-logs || true

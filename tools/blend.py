@@ -10,7 +10,7 @@ weak = {t.name: numpy_helper.to_array(t) for t in onnx.load(weak_path).graph.ini
 assert len(strong.graph.initializer) > 30, "веса не найдены в initializer"
 assert {t.name for t in strong.graph.initializer} == set(weak), "модели не совпадают по именам весов"
 original = {t.name: numpy_helper.to_array(t).copy() for t in strong.graph.initializer}
-for percent in (0, 25, 50, 75, 100):
+for percent in (50,):
     s = percent / 100
     for t in strong.graph.initializer:
         a, b = original[t.name], weak[t.name]

@@ -71,7 +71,8 @@ native_unshuffle = (torch.pixel_unshuffle, torch.nn.functional.pixel_unshuffle)
 out_dir = sys.argv[1]
 failed = []
 # для быстрой проверки можно взять только часть моделей: ONLY=a,b
-only = os.environ.get("ONLY", "").split(",") if os.environ.get("ONLY") else None
+# в приложении нужны только эти две модели (быстрая general собирается blend.py)
+only = os.environ.get("ONLY", "animevideov3,nomosweb").split(",")
 for name, url in MODELS.items():
     if only and name not in only:
         continue
@@ -99,4 +100,5 @@ for name, url in MODELS.items():
         failed.append(name)
         print(f"::warning::модель {name} не конвертирована: {type(e).__name__}: {e}", flush=True)
 # приложение покажет только те модели, что есть, но обязательные должны быть
-assert not failed if only else not {"x4plus", "anime6b"} & set(failed), failed
+# nomosweb не обязательна: без неё «Медленно» берёт другую модель
+assert "animevideov3" not in failed, failed
