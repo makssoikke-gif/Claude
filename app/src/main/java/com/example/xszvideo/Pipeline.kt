@@ -156,7 +156,7 @@ class Pipeline(
                     val fraction = (frames / total).coerceIn(0f, 0.999f)
                     val elapsed = (System.nanoTime() - timer) / 1e9
                     val eta = if (frames >= 0.05f) (elapsed / frames * (total - frames)).toLong() else -1L
-                    report(Progress("$text\nКадр ${index + 1} из ~$total" + (if (eta >= 0) ", осталось ${duration(eta)}" else "") + "\n\n" + engines, fraction))
+                    report(Progress("$text\nКадр ${index + 1} из ~$total" + (if (eta >= 0) ", осталось ${duration(eta)}" else "") + "\n\n" + nn.log.joinToString("\n"), fraction))
                 }
 
                 fun emit(image: RgbImage, pts: Long, gain: Gain?) {
@@ -178,7 +178,7 @@ class Pipeline(
                         outW = w; outH = h
                         outPool = FramePool(w, h)
                         encoder = Encoder(w, h, outFps, o.hdr, mux!!)
-                        nn.log.add("Кодер: ${encoder!!.name}, ${w}x$h, ${"%.1f".format(outFps)} к/с" + if (o.hdr) ", HDR10 10 бит" else "")
+                        nn.log.add("Кодер: ${encoder!!.name}, ${w}x$h, ${"%.1f".format(outFps)} к/с" + if (o.hdr) (if (encoder!!.tenBit) ", HDR10 10 бит" else ", HDR (PQ) только в 8 бит: кодер телефона не берёт 10 бит, возможны полосы в градиентах") else "")
                     }
                     val low = interp?.lowres(src)
 

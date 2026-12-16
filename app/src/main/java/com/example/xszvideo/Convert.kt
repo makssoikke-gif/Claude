@@ -167,6 +167,7 @@ object Convert {
             gx0[x] = p.toInt(); gx1[x] = min(gw - 1, gx0[x] + 1); gfx[x] = p - gx0[x]
         }
         val scale = SDR_WHITE_NITS / 10000f
+        val wide = image.format == P010 // иначе кодер взял только 8 бит: тот же PQ, но в 8-битных плоскостях
         Par.rows(h / 2, 8) { from, to ->
             val view = src.mem.view()
             val yd = pl[0].buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
@@ -207,7 +208,7 @@ object Convert {
                     for (x in 0 until w) {
                         val yy = 0.2627f * er[k][x] + 0.6780f * eg[k][x] + 0.0593f * eb[k][x]
                         val code = (64f + 876f * yy + 0.5f).toInt().coerceIn(64, 940)
-                        yd.putShort(y * ys + x * yp, (code shl 6).toShort())
+                        if (wide) yd.putShort(y * ys + x * yp, (code shl 6).toShort()) else yd.put(y * ys + x * yp, (code shr 2).toByte())
                     }
                 }
                 for (cx in 0 until w / 2) {
@@ -218,8 +219,13 @@ object Convert {
                     val yy = 0.2627f * rr + 0.6780f * gg + 0.0593f * bb
                     val cb = ((bb - yy) / 1.8814f * 896f + 512.5f).toInt().coerceIn(64, 960)
                     val cr = ((rr - yy) / 1.4746f * 896f + 512.5f).toInt().coerceIn(64, 960)
-                    ud.putShort(r * us + cx * up, (cb shl 6).toShort())
-                    vd.putShort(r * vs + cx * vp, (cr shl 6).toShort())
+                    if (wide) {
+                        ud.putShort(r * us + cx * up, (cb shl 6).toShort())
+                        vd.putShort(r * vs + cx * vp, (cr shl 6).toShort())
+                    } else {
+                        ud.put(r * us + cx * up, (cb shr 2).toByte())
+                        vd.put(r * vs + cx * vp, (cr shr 2).toByte())
+                    }
                 }
             }
         }

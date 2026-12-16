@@ -71,7 +71,7 @@ object Probe {
                 val size = v.isSizeSupported(width, height)
                 val main10 = caps.profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
                     it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 }
-                if (size && (!hdr || main10)) return null
+                if (size) return null
                 lines.add("${info.name}: размер ${width}x$height " + (if (size) "берёт" else
                     "не берёт (от ${v.supportedWidths.lower}x${v.supportedHeights.lower} до ${v.supportedWidths.upper}x${v.supportedHeights.upper}, шаг ${v.widthAlignment}x${v.heightAlignment})") +
                     (if (hdr) ", 10 бит " + (if (main10) "есть" else "нет") else ""))
@@ -238,6 +238,8 @@ class Encoder(private val width: Int, private val height: Int, fps: Float, priva
     private val codec: MediaCodec
     private val info = MediaCodec.BufferInfo()
     val name: String
+    /** true, если кодер взял настоящие 10 бит; иначе HDR идёт в 8 бит. */
+    val tenBit: Boolean
     private var finished = false
 
     init {
@@ -245,15 +247,19 @@ class Encoder(private val width: Int, private val height: Int, fps: Float, priva
         val flexible = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
         var made: MediaCodec? = null
         var made_name = ""
+        var made_ten = false
         var last: Throwable? = null
         for (candidate in Probe.encoders(mime)) {
             val caps = try { candidate.getCapabilitiesForType(mime) } catch (e: Throwable) { continue }
             if (!caps.videoCapabilities.isSizeSupported(width, height)) continue
-            val colors = if (!hdr) listOf(flexible) else
-                (if (Probe.COLOR_P010 in caps.colorFormats) listOf(Probe.COLOR_P010) else emptyList()) + flexible
-            val profiles = if (hdr) listOf(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
-                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10) else listOf(0)
-            for ((color, profile) in colors.flatMap { c -> profiles.map { c to it } }) {
+            // (формат входа, профиль, 10 бит). Для HDR сначала настоящие 10 бит, потом запасной вариант в 8 бит.
+            val attempts = if (!hdr) listOf(Triple(flexible, 0, false)) else {
+                val ten = (if (Probe.COLOR_P010 in caps.colorFormats) listOf(Probe.COLOR_P010) else emptyList()) + flexible
+                ten.flatMap { c -> listOf(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
+                    MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10).map { Triple(c, it, true) } } +
+                    Triple(flexible, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain, false)
+            }
+            for ((color, profile, ten) in attempts) {
                 var c: MediaCodec? = null
                 try {
                     val bitrate = (width.toLong() * height * ceil(fps) * (if (hdr) 0.12 else 0.10)).toLong()
@@ -279,6 +285,7 @@ class Encoder(private val width: Int, private val height: Int, fps: Float, priva
                     c.start()
                     made = c
                     made_name = candidate.name
+                    made_ten = ten
                     break
                 } catch (e: Throwable) {
                     last = e
@@ -290,6 +297,7 @@ class Encoder(private val width: Int, private val height: Int, fps: Float, priva
         codec = made ?: throw IllegalStateException(
             "кодер HEVC не открылся для ${width}x$height" + (if (hdr) " в 10 бит" else "") + (last?.let { ": ${it.message}" } ?: ""))
         name = made_name
+        tenBit = made_ten
     }
 
     /** Статические метаданные HDR10: примари BT.2020, яркость до 1000 нит. */
@@ -310,7 +318,7 @@ class Encoder(private val width: Int, private val height: Int, fps: Float, priva
         }
         val image = codec.getInputImage(i) ?: throw IllegalStateException("кодер $name не принимает кадры как изображение")
         try {
-            check(!hdr || image.format == Probe.COLOR_P010) { "кодер $name не принимает 10-битные кадры (формат ${image.format}), HDR недоступен" }
+            check((image.format == Probe.COLOR_P010) == tenBit) { "кодер $name принял настройки, но формат входа ${image.format} не совпал с ожидаемым" }
             fill(image)
         } finally { image.close() }
         codec.queueInputBuffer(i, 0, codec.getInputBuffer(i)!!.capacity(), ptsUs, 0)
