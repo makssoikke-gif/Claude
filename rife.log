@@ -1,0 +1,9 @@
+RIFE веса: https://huggingface.co/anon0077/RIFE-Models/resolve/main/RIFE_v4.25.lite.zip
+RIFE: не хватает весов 0, лишних 40
+RIFE: блоков 5 масштабы [16, 8, 4, 2, 1]
+RIFE: расхождение маски без sigmoid 0.00402, с sigmoid 0.00000
+/home/runner/work/Claude/Claude/tools/rife.py:111: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(wrapper, pair, target, opset_version=17, input_names=["imgs"],
+RIFE: ONNX (1, 5, 384, 640), макс. расхождение 0.00008, поток: 2.46 пикс. в среднем
+RIFE: операции ['Add', 'Concat', 'Constant', 'Conv', 'ConvTranspose', 'DepthToSpace', 'Div', 'GridSample', 'LeakyRelu', 'Mul', 'Resize', 'Sigmoid', 'Slice', 'Transpose']
+RIFE: 54.1 МБ
