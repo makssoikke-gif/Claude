@@ -1,9 +1,9 @@
 total 99M
--rw-r--r-- 1 runner runner 657K Dec 16 06:20 animevideov3-npu.onnx
--rw-r--r-- 1 runner runner 2.4M Dec 16 06:20 animevideov3.onnx
--rw-r--r-- 1 runner runner 1.3M Dec 16 06:20 general-dn50-npu.onnx
--rw-r--r-- 1 runner runner 4.7M Dec 16 06:20 general-dn50.onnx
--rw-r--r-- 1 runner runner 1.8M Dec 16 06:21 hdrnet.onnx
--rw-r--r-- 1 runner runner 8.3M Dec 16 06:20 nomosweb-npu.onnx
--rw-r--r-- 1 runner runner  29M Dec 16 06:20 nomosweb.onnx
--rw-r--r-- 1 runner runner  52M Dec 16 06:20 rife.onnx
+-rw-r--r-- 1 runner runner 657K Dec 16 06:52 animevideov3-npu.onnx
+-rw-r--r-- 1 runner runner 2.4M Dec 16 06:52 animevideov3.onnx
+-rw-r--r-- 1 runner runner 1.3M Dec 16 06:52 general-dn50-npu.onnx
+-rw-r--r-- 1 runner runner 4.7M Dec 16 06:52 general-dn50.onnx
+-rw-r--r-- 1 runner runner 1.8M Dec 16 06:52 hdrnet.onnx
+-rw-r--r-- 1 runner runner 8.3M Dec 16 06:52 nomosweb-npu.onnx
+-rw-r--r-- 1 runner runner  29M Dec 16 06:52 nomosweb.onnx
+-rw-r--r-- 1 runner runner  52M Dec 16 06:52 rife.onnx
