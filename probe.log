@@ -1,50 +1,11 @@
+[0;93m2026-12-16 06:21:19.984251774 [W:onnxruntime:Default, device_discovery.cc:146 GetPciBusId] Skipping pci_bus_id for PCI path at "/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171" because filename "5620e0c7-8062-4dce-aeb7-520c7ef76171" did not match expected pattern of [0-9a-f]+:[0-9a-f]+:[0-9a-f]+[.][0-9a-f]+[m
 ===== hdrnet.onnx (FP16, Hexagon v69)
-*************** EP Error ***************
-EP Error /onnxruntime_src/onnxruntime/core/session/plugin_ep/ep_plugin_provider_interfaces.cc:70 virtual std::unique_ptr<onnxruntime::IExecutionProvider> onnxruntime::PluginExecutionProviderFactory::CreateProvider(const OrtSessionOptions&, const OrtLogger&) Error creating execution provider: [ONNXRuntimeError] : 1 : FAIL : FP16 precision mode is enabled but soc_model is not specified. Both parameters must be set together for FP16 precision support.
- when using None
-Falling back to ['CPUExecutionProvider'] and retrying.
-****************************************
+ # LIBNATIVE: No alternate configuration present in libnative_tls.conf or from LIBNATIVE_CONFIG environment variable - using default thread-local behavior.
+СКОМПИЛИРОВАНО
 
-nique_ptr<onnxruntime::IExecutionProvider> onnxruntime::PluginExecutionProviderFactory::CreateProvider(const OrtSessionOptions&, const OrtLogger&) Error creating execution provider: [ONNXRuntimeError] : 1 : FAIL : FP16 precision mode is enabled but soc_model is not specified. Both parameters must be set together for FP16 precision support.
-
-
-The above exception was the direct cause of the following exception:
-
-Traceback (most recent call last):
-  File "/home/runner/work/Claude/Claude/tools/npu_probe.py", line 25, in <module>
-    ort.InferenceSession(path, sess_options=options)
-  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/onnxruntime/capi/onnxruntime_inference_collection.py", line 547, in __init__
-    raise fallback_error from e
-  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/onnxruntime/capi/onnxruntime_inference_collection.py", line 542, in __init__
-    self._create_inference_session(self._fallback_providers, None)
-  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/onnxruntime/capi/onnxruntime_inference_collection.py", line 640, in _create_inference_session
-    sess.initialize_session(providers, provider_options, disabled_optimizers)
-onnxruntime.capi.onnxruntime_pybind11_state.InvalidArgument: [ONNXRuntimeError] : 2 : INVALID_ARGUMENT : Conflicting session configuration: explicitly added the CPU EP to the session, but also disabled fallback to the CPU EP via session configuration options.
-
-
-::warning::NPUPROBE hdrnet.onnx: часть узлов не на NPU, на телефоне будет NPU+CPU или CPU
+NPUPROBE hdrnet.onnx: целиком на NPU
 ===== rife.onnx (FP16, Hexagon v69)
-*************** EP Error ***************
-EP Error /onnxruntime_src/onnxruntime/core/session/plugin_ep/ep_plugin_provider_interfaces.cc:70 virtual std::unique_ptr<onnxruntime::IExecutionProvider> onnxruntime::PluginExecutionProviderFactory::CreateProvider(const OrtSessionOptions&, const OrtLogger&) Error creating execution provider: [ONNXRuntimeError] : 1 : FAIL : FP16 precision mode is enabled but soc_model is not specified. Both parameters must be set together for FP16 precision support.
- when using None
-Falling back to ['CPUExecutionProvider'] and retrying.
-****************************************
+ # LIBNATIVE: No alternate configuration present in libnative_tls.conf or from LIBNATIVE_CONFIG environment variable - using default thread-local behavior.
+СКОМПИЛИРОВАНО
 
-nique_ptr<onnxruntime::IExecutionProvider> onnxruntime::PluginExecutionProviderFactory::CreateProvider(const OrtSessionOptions&, const OrtLogger&) Error creating execution provider: [ONNXRuntimeError] : 1 : FAIL : FP16 precision mode is enabled but soc_model is not specified. Both parameters must be set together for FP16 precision support.
-
-
-The above exception was the direct cause of the following exception:
-
-Traceback (most recent call last):
-  File "/home/runner/work/Claude/Claude/tools/npu_probe.py", line 25, in <module>
-    ort.InferenceSession(path, sess_options=options)
-  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/onnxruntime/capi/onnxruntime_inference_collection.py", line 547, in __init__
-    raise fallback_error from e
-  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/onnxruntime/capi/onnxruntime_inference_collection.py", line 542, in __init__
-    self._create_inference_session(self._fallback_providers, None)
-  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/onnxruntime/capi/onnxruntime_inference_collection.py", line 640, in _create_inference_session
-    sess.initialize_session(providers, provider_options, disabled_optimizers)
-onnxruntime.capi.onnxruntime_pybind11_state.InvalidArgument: [ONNXRuntimeError] : 2 : INVALID_ARGUMENT : Conflicting session configuration: explicitly added the CPU EP to the session, but also disabled fallback to the CPU EP via session configuration options.
-
-
-::warning::NPUPROBE rife.onnx: часть узлов не на NPU, на телефоне будет NPU+CPU или CPU
+NPUPROBE rife.onnx: целиком на NPU

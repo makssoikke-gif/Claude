@@ -1,27 +1,30 @@
+[0;93m2026-12-16 06:17:43.693325169 [W:onnxruntime:Default, device_discovery.cc:146 GetPciBusId] Skipping pci_bus_id for PCI path at "/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171" because filename "5620e0c7-8062-4dce-aeb7-520c7ef76171" did not match expected pattern of [0-9a-f]+:[0-9a-f]+:[0-9a-f]+[.][0-9a-f]+[m
 /home/runner/work/Claude/Claude/tools/export.py:90: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
   torch.onnx.export(model, x, target, opset_version=17, input_names=["input"],
 OK animevideov3: выход 512, расхождение 0.000000
 /home/runner/work/Claude/Claude/tools/export.py:37: TracerWarning: Converting a tensor to a Python integer might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
   _, c, h, w = (int(v) for v in x.shape)
 OK nomosweb: выход 512, расхождение 0.000001
+[0;93m2026-12-16 06:17:56.512783572 [W:onnxruntime:Default, device_discovery.cc:146 GetPciBusId] Skipping pci_bus_id for PCI path at "/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171" because filename "5620e0c7-8062-4dce-aeb7-520c7ef76171" did not match expected pattern of [0-9a-f]+:[0-9a-f]+:[0-9a-f]+[.][0-9a-f]+[m
 NPUFIX general-dn50: заменено Resize: 1, расхождение 0.000000, операции ['Add', 'Concat', 'Conv', 'DepthToSpace', 'PRelu']
 NPUFIX animevideov3: заменено Resize: 1, расхождение 0.000000, операции ['Add', 'Concat', 'Conv', 'DepthToSpace', 'PRelu']
 NPUFIX nomosweb: заменено Resize: 0, расхождение 0.000000, операции ['Add', 'Concat', 'Constant', 'Conv', 'DepthToSpace', 'Div', 'Mul', 'ReduceMean', 'Reshape', 'Sigmoid', 'Slice', 'Sqrt', 'Sub']
+[0;93m2026-12-16 06:18:02.432638393 [W:onnxruntime:Default, device_discovery.cc:146 GetPciBusId] Skipping pci_bus_id for PCI path at "/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171" because filename "5620e0c7-8062-4dce-aeb7-520c7ef76171" did not match expected pattern of [0-9a-f]+:[0-9a-f]+:[0-9a-f]+[.][0-9a-f]+[m
 PREP general-dn50: 120.0 дБ
 WARNING:root:Please consider to run pre-processing before quantization. Refer to example: https://github.com/microsoft/onnxruntime-inference-examples/blob/main/quantization/image_classification/cpu/ReadMe.md 
 WARNING:root:The original model opset version is 17, which does not support 16-bit integer quantization natively. Please update the model to opset >= 21. Automatically update the model to opset 21. Please verify the quantized model.
 WARNING:root:Please consider pre-processing before quantization. See https://github.com/microsoft/onnxruntime-inference-examples/blob/main/quantization/image_classification/cpu/ReadMe.md 
 QUANT general-dn50 [a=QUInt16 w=QUInt8 per_channel=False]: 30.1 дБ
-TIME general-dn50: 25 с
+TIME general-dn50: 36 с
 PREP animevideov3: 120.0 дБ
 WARNING:root:Please consider to run pre-processing before quantization. Refer to example: https://github.com/microsoft/onnxruntime-inference-examples/blob/main/quantization/image_classification/cpu/ReadMe.md 
 WARNING:root:The original model opset version is 17, which does not support 16-bit integer quantization natively. Please update the model to opset >= 21. Automatically update the model to opset 21. Please verify the quantized model.
 WARNING:root:Please consider pre-processing before quantization. See https://github.com/microsoft/onnxruntime-inference-examples/blob/main/quantization/image_classification/cpu/ReadMe.md 
 QUANT animevideov3 [a=QUInt16 w=QUInt8 per_channel=False]: 37.8 дБ
-TIME animevideov3: 13 с
+TIME animevideov3: 21 с
 PREP nomosweb: 120.0 дБ
 WARNING:root:Please consider to run pre-processing before quantization. Refer to example: https://github.com/microsoft/onnxruntime-inference-examples/blob/main/quantization/image_classification/cpu/ReadMe.md 
 WARNING:root:The original model opset version is 17, which does not support 16-bit integer quantization natively. Please update the model to opset >= 21. Automatically update the model to opset 21. Please verify the quantized model.
 WARNING:root:Please consider pre-processing before quantization. See https://github.com/microsoft/onnxruntime-inference-examples/blob/main/quantization/image_classification/cpu/ReadMe.md 
 QUANT nomosweb [a=QUInt16 w=QUInt8 per_channel=False]: 41.7 дБ
-TIME nomosweb: 79 с
+TIME nomosweb: 105 с
