@@ -187,7 +187,7 @@ class MainActivity : Activity() {
         }
         root.addView(previewBox)
 
-        startButton = Button(this).apply { text = "Запустить"; setOnClickListener { onStart() } }
+        startButton = Button(this).apply { text = "Запустить"; setOnClickListener { startPressed() } }
         root.addView(startButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)).apply { topMargin = dp(18) })
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000; visibility = View.GONE }
         root.addView(progressBar)
@@ -263,7 +263,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun onStart() {
+    private fun startPressed() {
         if (ProcessingService.running) { ProcessingService.cancel = true; return }
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY)

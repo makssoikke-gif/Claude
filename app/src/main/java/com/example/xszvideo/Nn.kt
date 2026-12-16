@@ -135,12 +135,29 @@ class Nn(private val context: Context, private val prefs: Prefs) {
                 " v69" to mapOf("htp_arch" to "69"),
                 " v69, SoC 36" to mapOf("htp_arch" to "69", "soc_model" to "36"),
                 " + CPU" to mapOf(MIXED to "1"),
-            ) else if (engine == NPU) listOf(
-                "" to mapOf("htp_performance_mode" to "sustained_high_performance"),
-                " v69" to mapOf("htp_arch" to "69"),
-                " + CPU" to mapOf(MIXED to "1"),
-            ) else listOf("" to emptyMap())
+            ) else if (engine == NPU) {
+                // FP16 на Hexagon включается только вместе с архитектурой и SoC
+                val (arch, soc) = hexagon()
+                val base = mapOf("htp_arch" to arch, "soc_model" to soc)
+                listOf(
+                    "" to (base + ("htp_performance_mode" to "sustained_high_performance")),
+                    " без режима мощности" to base,
+                    " + CPU" to (base + (MIXED to "1")),
+                )
+            } else listOf("" to emptyMap())
             variants.map { name to it }
+        }
+    }
+
+    /** Архитектура Hexagon и номер SoC для QNN по модели чипа; по умолчанию v69 (Snapdragon 8 Gen 1). */
+    private fun hexagon(): Pair<String, String> {
+        val soc = if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.SOC_MODEL.uppercase() else ""
+        return when (soc) {
+            "SM8475" -> "69" to "42"
+            "SM8550" -> "73" to "43"
+            "SM8650" -> "75" to "57"
+            "SM8750" -> "79" to "69"
+            else -> "69" to "36"
         }
     }
 

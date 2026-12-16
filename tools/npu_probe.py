@@ -16,7 +16,7 @@ if len(sys.argv) == 3 and sys.argv[2] in ("strict", "diagnose"):
     ort.register_execution_provider_library("QNNExecutionProvider", qnn.get_library_path())
     devices = [d for d in ort.get_ep_devices() if d.ep_name == "QNNExecutionProvider"]
     options = ort.SessionOptions()
-    options.add_provider_for_devices(devices[:1], {"backend_path": qnn.get_qnn_htp_path(), "htp_arch": "69",
+    options.add_provider_for_devices(devices[:1], {"backend_path": qnn.get_qnn_htp_path(), "htp_arch": "69", "soc_model": "36",
                                                    "enable_htp_fp16_precision": "1"})
     if fallback:
         options.log_severity_level = 0
